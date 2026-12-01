@@ -68,10 +68,6 @@ extern "C" {
 //#define  100
 //#define  37
 
-// Defined in RetroDebuggerAppInit.cpp: true for any run driven by a test
-// switch. There is no shared header for it, so it is declared where used.
-bool C64D_IsAutomatedRunCommandLine();
-
 C64DebuggerPluginGoatTracker *pluginGoatTracker = NULL;
 
 // c64d-only export format: export to SID, then wrap it as a runnable PRG via
@@ -244,6 +240,9 @@ void GT2_SaveSubViewVisibility()
 	extern int gt2PatternCursorCentered;
 	cfg->SetInt("GT2PatternCursorCentered", &gt2PatternCursorCentered);
 
+	extern int gt2PatternListSynchronized;
+	cfg->SetInt("GT2PatternListSynchronized", &gt2PatternListSynchronized);
+
 	if (pluginGoatTracker != NULL && pluginGoatTracker->viewInstrumentsBrowser != NULL)
 		cfg->SetBool("GT2InstrumentsBrowserPreview",
 					 &pluginGoatTracker->viewInstrumentsBrowser->previewOnClick);
@@ -343,6 +342,9 @@ void GT2_RestoreSubViewVisibility()
 
 	extern int gt2PatternCursorCentered;
 	cfg->GetInt("GT2PatternCursorCentered", &gt2PatternCursorCentered, 0);
+
+	extern int gt2PatternListSynchronized;
+	cfg->GetInt("GT2PatternListSynchronized", &gt2PatternListSynchronized, 1);
 
 	if (pluginGoatTracker != NULL && pluginGoatTracker->viewInstrumentsBrowser != NULL)
 		cfg->GetBool("GT2InstrumentsBrowserPreview",
@@ -1264,40 +1266,23 @@ bool C64DebuggerPluginGoatTracker::LoadInstrumentFromFile(const char *filePath, 
 
 	if (repairedJumps > 0)
 	{
-		// A dialog, not a passing notification: the loaded instrument no longer
-		// matches the file on disk, and that is worth stopping for. Without the
-		// repair the song simply refuses to export ("TABLE EXECUTION
-		// OVERFLOWS"), so silently fixing it would trade one puzzle for another.
-		char message[1600];
-		snprintf(message, sizeof(message),
-				 "Instrument %02X was loaded with %d table jump%s repaired.\n"
-				 "\n"
-				 "%s"
-				 "\n"
-				 "A .ins file stores only the instrument's own table rows plus the\n"
-				 "pointer it had in the song it was saved from. The jump%s above\n"
-				 "left that range, so the rows %s named were never in the file and\n"
-				 "cannot be recovered.\n"
-				 "\n"
-				 "The table%s now end%s there instead. Left alone, the packer walks\n"
-				 "off the end of the table and the song refuses to export with\n"
-				 "\"TABLE EXECUTION OVERFLOWS\".\n"
-				 "\n"
-				 "Undo (%s+Z) takes the whole load back if you would rather keep\n"
-				 "the instrument that was there before.",
-				 einum, repairedJumps, repairedJumps == 1 ? "" : "s",
-				 repairReport,
-				 repairedJumps == 1 ? "" : "s",
-				 repairedJumps == 1 ? "it" : "they",
-				 repairedJumps == 1 ? "" : "s",
-				 repairedJumps == 1 ? "s" : "",
-				 GT2_CmdKey());
-
-		// Not during an automated run: a dialog nobody can dismiss would sit
-		// on top of every later UI test in the same process, and the fixtures
-		// deliberately include a file that triggers this.
-		if (guiMain != NULL && !C64D_IsAutomatedRunCommandLine())
-			guiMain->ShowMessageBox("GoatTracker: instrument table repaired", message);
+		// A warning toast in the corner, not a modal dialog: the repair is
+		// self-healing and undoable, and a dialog nobody can dismiss sits on
+		// top of every later UI test in the same process (the fixtures
+		// deliberately include a file that triggers this). The toast also
+		// lands in the Log messages view, so the per-row detail stays around.
+		if (viewC64 != NULL)
+		{
+			char message[1600];
+			snprintf(message, sizeof(message),
+					 "Instrument %02X loaded with %d table jump%s repaired:\n"
+					 "%s"
+					 "Undo (%s+Z) takes the whole load back.",
+					 einum, repairedJumps, repairedJumps == 1 ? "" : "s",
+					 repairReport,
+					 GT2_CmdKey());
+			viewC64->ShowMessage(ImGuiToastType_Warning, "GoatTracker", "%s", message);
+		}
 	}
 
 	// A gatetimer longer than the song's tick makes playroutine() refuse to

@@ -3734,7 +3734,7 @@ void CViewC64::CreateDefaultUIFont()
 		fontConfig.SizePixels = gDefaultFontSize;
 		fontConfig.OversampleH = gDefaultFontOversampling;
 		fontConfig.OversampleV = gDefaultFontOversampling;
-		imFontDefault = io.Fonts->AddFontDefault();
+		imFontDefault = io.Fonts->AddFontDefault(&fontConfig);
 	}
 //	else if (!strcmp(defaultFontPath, "Custom"))
 //	{

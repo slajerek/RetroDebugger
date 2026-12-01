@@ -3,6 +3,7 @@
 #include "CViewGT2Patterns.h"
 #include "CViewGT2PatternList.h"
 #include "CGT2RenoiseInput.h"
+#include "SYS_KeyCodes.h"
 #include "SYS_Main.h"
 #include <cstdio>
 #include <cstring>
@@ -12,11 +13,12 @@ extern "C" {
 #include "gsong.h"
 extern int epnum[MAX_CHN];
 extern int eppos, epchn;
-extern int esnum, eseditpos, editmode;
+extern int esnum, eschn, eseditpos, editmode;
 extern int defaultpatternlength;
 }
 extern int numarpcolumns;
 extern bool gt2RenoiseBulkPatternNumberChange;
+extern int gt2PatternListSynchronized;   // plain global in CViewGT2PatternList.cpp
 
 void CTestGT2SelectionOps::Run(ITestCallback *cb)
 {
@@ -25,6 +27,13 @@ void CTestGT2SelectionOps::Run(ITestCallback *cb)
 	this->currentStep = 0;
 	int step = 0;
 
+	if (pluginGoatTracker == NULL)
+	{
+		// GT2SelectionOps can run standalone (single-test CLI runs); the
+		// plugin init is what CTestGT2Patterns performs ahead of it in the
+		// full suite. Same init, same guards.
+		PLUGIN_GoatTrackerInit();
+	}
 	if (pluginGoatTracker == NULL || pluginGoatTracker->viewPatterns == NULL)
 	{
 		step++;
@@ -630,6 +639,11 @@ void CTestGT2SelectionOps::Run(ITestCallback *cb)
 		int savedEseditpos = eseditpos;
 		int savedEditmode = editmode;
 		bool savedBulk = gt2RenoiseBulkPatternNumberChange;
+		bool savedSyncRaw = gt2PatternListSynchronized != 0;
+		int savedEschn = eschn;
+		int savedEpnumOl[MAX_CHN];
+		for (int c = 0; c < MAX_CHN; c++)
+			savedEpnumOl[c] = epnum[c];
 		int olSong = (savedEsnum >= 0 && savedEsnum < MAX_SONGS) ? savedEsnum : 0;
 		int savedSonglenAll[MAX_CHN];
 		unsigned char savedOrderAll[MAX_CHN][MAX_SONGLEN + 2];
@@ -644,11 +658,14 @@ void CTestGT2SelectionOps::Run(ITestCallback *cb)
 			{
 				memcpy(songorder[olSong][c], savedOrderAll[c], sizeof(savedOrderAll[c]));
 				songlen[olSong][c] = savedSonglenAll[c];
+				epnum[c] = savedEpnumOl[c];
 			}
 			esnum = savedEsnum;
 			eseditpos = savedEseditpos;
 			editmode = savedEditmode;
+			eschn = savedEschn;
 			gt2RenoiseBulkPatternNumberChange = savedBulk;
+			gt2PatternListSynchronized = savedSyncRaw ? 1 : 0;
 		};
 
 		// --- Test 24: insert pattern adds a row AFTER the cursor; undo restores it ---
@@ -958,6 +975,143 @@ void CTestGT2SelectionOps::Run(ITestCallback *cb)
 			StepCompleted(step, ok, msg);
 			if (!ok) { restoreOrder(); restoreState(); TestCompleted(false, msg); return; }
 		}
+
+		// --- Test 32: unsynchronized mode edits one channel's raw order value ---
+		// The block column is hidden; the per-channel columns are the edit
+		// columns. Completing a cell hands the cursor to the NEXT CHANNEL on
+		// the same row (vertical transpose of the classic order list's entry
+		// flow) — the order row itself never moves, so the pinned-cursor list
+		// does not scroll after an edit. Values clamp to plain patterns
+		// (< REPEAT); plain Left/Right walk (and wrap) the channel cursor.
+		step++;
+		{
+			esnum = olSong;
+			editmode = 1;          // EDIT_ORDERLIST
+			gt2PatternListSynchronized = 0;
+			for (int c = 0; c < MAX_CHN; c++)
+			{
+				songorder[olSong][c][0] = (unsigned char)(0 + c);   // 00 01 02
+				songorder[olSong][c][1] = (unsigned char)(3 + c);   // 03 04 05
+				songorder[olSong][c][2] = (unsigned char)(6 + c);   // 06 07 08
+				songorder[olSong][c][3] = (unsigned char)LOOPSONG;
+				songorder[olSong][c][4] = 0;
+				songlen[olSong][c] = 3;
+			}
+			songorder[olSong][0][2] = (unsigned char)LOOPSONG;  // 06 -> RST marker
+			eseditpos = 0;
+			eschn = 0;
+			vp->ClearPatternUndoHistory();
+
+			bool rc0 = pluginGoatTracker->viewPatternList->KeyDown('0', false, false, false, false);
+			bool rc1 = pluginGoatTracker->viewPatternList->KeyDown('1', false, false, false, false);
+			bool firstCellToCh1 = eschn == 1 && eseditpos == 0
+				&& songorder[olSong][0][0] == 0x01;
+			bool rc2 = pluginGoatTracker->viewPatternList->KeyDown('2', false, false, false, false);
+			bool rc3 = pluginGoatTracker->viewPatternList->KeyDown('3', false, false, false, false);
+			bool secondCellToCh2 = eschn == 2 && eseditpos == 0
+				&& songorder[olSong][1][0] == 0x23;
+			bool rc4 = pluginGoatTracker->viewPatternList->KeyDown('4', false, false, false, false);
+			bool rc5 = pluginGoatTracker->viewPatternList->KeyDown('5', false, false, false, false);
+			bool lastColumnClamped = eschn == 2 && eseditpos == 0
+				&& songorder[olSong][2][0] == 0x45;
+			bool okIsolated = songorder[olSong][0][0] == 0x01
+				&& songorder[olSong][1][0] == 0x23
+				&& songorder[olSong][2][1] == 5;   // row 1 untouched by typing
+
+			// Plain Left/Right walk and wrap the channel cursor
+			bool rcWalk1 = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_LEFT, false, false, false, false);
+			bool chWalks = eschn == 1;
+			bool rcWalk2 = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_LEFT, false, false, false, false);
+			bool chWrapsUp = eschn == 0;
+			bool rcWalk3 = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_LEFT, false, false, false, false);
+			bool chWrapsFromTop = eschn == 2;
+			bool rcWalk4 = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_RIGHT, false, false, false, false);
+			bool chWrapsRight = eschn == 0;
+
+			// Ctrl+Right/Left step the cursor channel's raw value
+			bool rcRight = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_RIGHT, false, false, true, false);
+			bool steppedUp = songorder[olSong][0][0] == 0x02;    // 01 -> 02
+			bool rcLeft = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_LEFT, false, false, true, false);
+			bool steppedBack = songorder[olSong][0][0] == 0x01;
+
+			// Undo pulls the last raw write back
+			bool hadUndo = vp->CanUndoPatternEdit();
+			vp->UndoPatternEdit();
+
+			// Marker and past-channel-length cells refuse hex typing
+			eseditpos = 2;
+			eschn = 0;       // songorder[0][2] = LOOPSONG
+			bool rcMarker = pluginGoatTracker->viewPatternList->KeyDown('1', false, false, false, false);
+			bool markerRefused = songorder[olSong][0][2] == LOOPSONG;
+			eschn = 1;
+			eseditpos = 3;   // past ch1's songlen (3)
+			bool rcBeyond = pluginGoatTracker->viewPatternList->KeyDown('2', false, false, false, false);
+			bool beyondRefused = songorder[olSong][1][3] == LOOPSONG;
+
+			bool ok = rc0 && rc1 && rc2 && rc3 && rc4 && rc5 && okIsolated
+				&& firstCellToCh1 && secondCellToCh2 && lastColumnClamped
+				&& rcWalk1 && chWalks && rcWalk2 && chWrapsUp
+				&& rcWalk3 && chWrapsFromTop && rcWalk4 && chWrapsRight
+				&& steppedUp && steppedBack && hadUndo
+				&& rcMarker && markerRefused && rcBeyond && beyondRefused;
+			char msg[220];
+			snprintf(msg, sizeof(msg),
+				"unsync raw: flow=%d/%d/%d isol=%d wrap=%d/%d/%d/%d step=%d/%d undo=%d refuse=%d/%d",
+				(int)firstCellToCh1, (int)secondCellToCh2, (int)lastColumnClamped,
+				(int)okIsolated, (int)chWalks, (int)chWrapsUp, (int)chWrapsFromTop,
+				(int)chWrapsRight, (int)steppedUp, (int)steppedBack, (int)hadUndo,
+				(int)markerRefused, (int)beyondRefused);
+			StepCompleted(step, ok, msg);
+			if (!ok) { restoreOrder(); restoreState(); TestCompleted(false, msg); return; }
+		}
+
+		// --- Test 33: synchronized mode still normalizes the row through the block ---
+		gt2PatternListSynchronized = 1;
+		step++;
+		{
+			esnum = olSong;
+			editmode = 1;          // EDIT_ORDERLIST
+			for (int c = 0; c < MAX_CHN; c++)
+			{
+				songorder[olSong][c][1] = (unsigned char)(12 + c);
+				songorder[olSong][c][2] = 0;
+				songlen[olSong][c] = 2;
+			}
+			// A non-bulk first row: [05 04 06]; the block index of ch0's 05 is 1
+			songorder[olSong][0][0] = 5;
+			songorder[olSong][1][0] = 4;
+			songorder[olSong][2][0] = 6;
+			eseditpos = 0;
+			eschn = 0;
+			vp->ClearPatternUndoHistory();
+
+			// Typing block index 01 rewrites the whole row to 03 04 05,
+			// then the cursor advances to row 1.
+			bool rc0 = pluginGoatTracker->viewPatternList->KeyDown('0', false, false, false, false);
+			bool rc1 = pluginGoatTracker->viewPatternList->KeyDown('1', false, false, false, false);
+			bool blockRewritesRow = eseditpos == 1
+				&& songorder[olSong][0][0] == 3
+				&& songorder[olSong][1][0] == 4
+				&& songorder[olSong][2][0] == 5
+				&& songorder[olSong][0][1] == (unsigned char)(12);   // row1 untouched
+
+			// Ctrl+Right on row 1 steps its block: 12/3 = 4 -> 5 = 0F 10 11
+			bool rcRight = pluginGoatTracker->viewPatternList->KeyDown(MTKEY_ARROW_RIGHT, false, false, true, false);
+			bool blockStepSetRow = songorder[olSong][0][1] == (unsigned char)(5 * MAX_CHN)
+				&& songorder[olSong][1][1] == (unsigned char)(5 * MAX_CHN + 1)
+				&& songorder[olSong][2][1] == (unsigned char)(5 * MAX_CHN + 2);
+
+			bool ok = rc0 && rc1 && blockRewritesRow && rcRight && blockStepSetRow;
+			char msg[220];
+			snprintf(msg, sizeof(msg),
+				"sync block: rewrite=%d step=%d (r0=%d,%d,%d r1=%d,%d,%d)",
+				(int)blockRewritesRow, (int)blockStepSetRow,
+				songorder[olSong][0][0], songorder[olSong][1][0], songorder[olSong][2][0],
+				songorder[olSong][0][1], songorder[olSong][1][1], songorder[olSong][2][1]);
+			StepCompleted(step, ok, msg);
+			if (!ok) { restoreOrder(); restoreState(); TestCompleted(false, msg); return; }
+		}
+		gt2PatternListSynchronized = savedSyncRaw ? 1 : 0;
 
 		restoreOrder();
 	}

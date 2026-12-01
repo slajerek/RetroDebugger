@@ -63,8 +63,8 @@ int vdrive_snapshot_module_write(snapshot_t *s)
     vdrive_t *floppy;
     disk_image_t *image;
 
+    resources_get_int("DriveTrueEmulation", &tde);
     for (i = DRIVE_UNIT_MIN; i <= DRIVE_UNIT_MAX; i++) {
-        resources_get_int_sprintf("Drive%iTrueEmulation", &tde, i);
         if (tde == 0) {
             floppy = file_system_get_vdrive(i);
             for (j = DRIVE_NUMBER_MIN; j <= DRIVE_NUMBER_MAX; j++) {
@@ -91,8 +91,8 @@ int vdrive_snapshot_module_read(snapshot_t *s)
     snapshot_module_t *m;
     char snap_module_name[SNAP_MODNAME_SIZE];
 
+    resources_get_int("DriveTrueEmulation", &tde);
     for (i = DRIVE_UNIT_MIN; i <= DRIVE_UNIT_MAX; i++) {
-        resources_get_int_sprintf("Drive%iTrueEmulation", &tde, i);
         if (tde == 0) {
             for (j = DRIVE_NUMBER_MIN; j <= DRIVE_NUMBER_MAX; j++) {
                 snprintf(snap_module_name, SNAP_MODNAME_SIZE, "VDRIVEIMAGE%i", i);

@@ -3189,10 +3189,10 @@ void CMainMenuBar::RenderImGui()
 				
 				ImGui::Separator();
 				
-				bool mainWindowAlwaysOnTop = VID_IsMainWindowAlwaysOnTop();
-				if (ImGui::MenuItem("Main window always on top", NULL, &mainWindowAlwaysOnTop))
+				if (ImGui::MenuItem("Main window always on top", NULL, &c64SettingsWindowAlwaysOnTop))
 				{
-					guiMain->SetApplicationWindowAlwaysOnTop(mainWindowAlwaysOnTop);
+					C64DebuggerSetSetting("WindowAlwaysOnTop", &c64SettingsWindowAlwaysOnTop);
+					C64DebuggerStoreSettings();
 				}
 				
 				bool viewportsEnable = VID_IsViewportsEnable();
