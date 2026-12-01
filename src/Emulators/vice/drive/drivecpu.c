@@ -2605,6 +2605,8 @@ opcode.op.op8[0] = ((o) >> 16) & 0xff; \
 				{
 					// c64d check PC breakpoint after IRQ or trap
 					c64d_drive1541_check_pc_breakpoint(reg_pc);
+					if (drv->mynumber == 0)
+						c64d_drive1541_check_break_on_unexecuted_code(reg_pc);
 					viceCurrentDiskPC[0] = reg_pc;
 					c64d_debug_pause_check(0);
 				}
@@ -3690,7 +3692,8 @@ opcode.op.op8[0] = ((o) >> 16) & 0xff; \
 ///
 		
 		////
-		c64d_mark_drive1541_cell_execute(LAST_OPCODE_ADDR & 0xFFFF, LAST_OPCODE_INFO & 0xFF);
+		if (drv->mynumber == 0)
+			c64d_mark_drive1541_cell_execute(LAST_OPCODE_ADDR & 0xFFFF, LAST_OPCODE_INFO & 0xFF);
 		
 		
 		if (_c64d_new_drive_pc == -1)

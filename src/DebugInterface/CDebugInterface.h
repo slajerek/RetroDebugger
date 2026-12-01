@@ -78,6 +78,9 @@ public:
 	bool isSelected;
 	
 	std::atomic<unsigned int> emulationFrameCounter;
+	std::atomic<bool> breakOnUnexecutedCode;
+	void SetBreakOnUnexecutedCode(bool enabled) { breakOnUnexecutedCode.store(enabled, std::memory_order_relaxed); }
+	bool IsBreakOnUnexecutedCode() const { return breakOnUnexecutedCode.load(std::memory_order_relaxed); }
 
 	virtual void RunEmulationThread();
 	virtual void RestartAudio();

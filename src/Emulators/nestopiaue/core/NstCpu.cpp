@@ -2086,11 +2086,7 @@ namespace Nes
 //			LOGD("Cpu::ExecuteOp: 1 cycle=%d", apu.Clock());
 			cycles.offset = cycles.count;
 			
-			uint opcodePC = this->pc;
-			const uint opcodeData = map.Peek8( pc );
-
-			nesd_update_cpu_pc_by_emulator(opcodePC);
-			nesd_mark_cell_execute(opcodePC, opcodeData);
+			nesd_update_cpu_pc_by_emulator(this->pc);
 
 			if (nesd_is_debug_on())
 			{
@@ -2098,6 +2094,7 @@ namespace Nes
 					&& nesd_debug_mode != DEBUGGER_MODE_RUN_ONE_CYCLE)
 				{
 					nesd_check_pc_breakpoint(this->pc);
+					nesd_check_break_on_unexecuted_code(this->pc);
 				}
 				
 				nesd_debug_pause_check(1);
@@ -2106,7 +2103,9 @@ namespace Nes
 			nesdMainCpuPreviousInstructionCycle = nesdMainCpuCycle;
 			dword prevCycles = cycles.count;
 			
+			uint execPC = this->pc;
 			opcode = FetchPc8();
+			nesd_mark_cell_execute(execPC, opcode);
 			(*this.*opcodes[opcode])();
 			
 			// check for memory breakpoints

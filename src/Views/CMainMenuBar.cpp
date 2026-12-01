@@ -812,6 +812,49 @@ void CMainMenuBar::RenderImGui()
 			{
 				kbsRunContinueEmulation->Run();
 			}
+
+			ImGui::Separator();
+
+			bool mainBreakOnUnexecutedCode = false;
+			bool hasSupportedMainEmulatorRunning = false;
+			for (std::vector<CDebugInterface *>::iterator it = viewC64->debugInterfaces.begin(); it != viewC64->debugInterfaces.end(); it++)
+			{
+				CDebugInterface *debugInterface = *it;
+				const int emulatorType = debugInterface->GetEmulatorType();
+				if (emulatorType == EMULATOR_TYPE_C64_VICE
+					|| emulatorType == EMULATOR_TYPE_ATARI800
+					|| emulatorType == EMULATOR_TYPE_NESTOPIA)
+				{
+					mainBreakOnUnexecutedCode = debugInterface->IsBreakOnUnexecutedCode();
+					if (debugInterface->isRunning)
+						hasSupportedMainEmulatorRunning = true;
+				}
+			}
+
+			const bool onlyC64UltimateRunning = viewC64->debugInterfaceC64U
+				&& viewC64->debugInterfaceC64U->isRunning
+				&& !hasSupportedMainEmulatorRunning;
+			if (ImGui::MenuItem("Break on Unexecuted Code", NULL, &mainBreakOnUnexecutedCode, !onlyC64UltimateRunning))
+			{
+				for (std::vector<CDebugInterface *>::iterator it = viewC64->debugInterfaces.begin(); it != viewC64->debugInterfaces.end(); it++)
+				{
+					CDebugInterface *debugInterface = *it;
+					const int emulatorType = debugInterface->GetEmulatorType();
+					if (emulatorType == EMULATOR_TYPE_C64_VICE
+						|| emulatorType == EMULATOR_TYPE_ATARI800
+						|| emulatorType == EMULATOR_TYPE_NESTOPIA)
+						debugInterface->SetBreakOnUnexecutedCode(mainBreakOnUnexecutedCode);
+				}
+			}
+			if (onlyC64UltimateRunning && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				ImGui::SetTooltip("Supported on VICE C64, Atari and NES (not C64 Ultimate)");
+
+			if (viewC64->debugInterfaceC64 && viewC64->debugInterfaceC64->isRunning)
+			{
+				bool driveBreakOnUnexecutedCode = viewC64->debugInterfaceC64->IsBreakOnUnexecutedDrive1541Code();
+				if (ImGui::MenuItem("Break on Unexecuted 1541 Drive Code", NULL, &driveBreakOnUnexecutedCode))
+					viewC64->debugInterfaceC64->SetBreakOnUnexecutedDrive1541Code(driveBreakOnUnexecutedCode);
+			}
 			
 			if (ImGui::BeginMenu("Rewind"))
 			{

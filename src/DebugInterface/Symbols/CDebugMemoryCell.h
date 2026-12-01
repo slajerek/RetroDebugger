@@ -3,6 +3,7 @@
 
 #include "SYS_Defs.h"
 #include "M_Circlebuf.h"
+#include <atomic>
 #include <mutex>
 
 // CPU-address markers, not bank-aware physical-memory provenance.
@@ -57,8 +58,9 @@ public:
 	// render color (s+v)
 	float rr, rg, rb, ra;
 
-	//volatile
-	bool isExecuteCode;
+	// Accessed by emulation and UI threads; coverage itself is intentionally
+	// address-based rather than bank-aware.
+	std::atomic<bool> isExecuteCode;
 	//volatile
 	bool isExecuteArgument;
 	
@@ -113,4 +115,3 @@ private:
 
 
 #endif
-

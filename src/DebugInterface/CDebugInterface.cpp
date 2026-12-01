@@ -24,6 +24,7 @@ CDebugInterface::CDebugInterface(CViewC64 *viewC64)
 
 	isDebugOn = true;
 	hasPendingCpuDebugInterruptTasks = false;
+	breakOnUnexecutedCode.store(false, std::memory_order_relaxed);
 	
 	isRunning = false;
 	isSelected = false;

@@ -46,6 +46,7 @@ extern "C" {
 #include "CDebugSymbolsSegmentDrive1541.h"
 #include "CDataAdapterViceDrive1541DiskContents.h"
 #include "CDebugMemory.h"
+#include "CDebugMemoryCell.h"
 #include "CDebugEventsHistory.h"
 #include "SND_SoundEngine.h"
 
@@ -1062,6 +1063,29 @@ void c64d_c64_check_pc_breakpoint(uint16 pc)
 	}
 }
 
+static bool c64d_unexecuted_code_snapshot_busy()
+{
+	CSnapshotsManager *snapshots = debugInterfaceVice->snapshotsManager;
+	return snapshots->IsFrameNavigationAwaitingStablePause()
+		|| snapshots->isPerformingSnapshotRestore
+		|| snapshots->IsExternalSnapshotRequestActive()
+		|| snapshots->IsSnapshotOperationInProgress();
+}
+
+void c64d_c64_check_break_on_unexecuted_code(uint16 pc)
+{
+	if (!debugInterfaceVice->IsBreakOnUnexecutedCode()
+		|| c64d_unexecuted_code_snapshot_busy())
+		return;
+
+	CDebugMemoryCell *cell = debugInterfaceVice->symbols->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		c64d_debug_mode_trace(DEBUGGER_MODE_PAUSED, "unexecuted-code");
+	}
+}
+
 void c64d_drive1541_check_pc_breakpoint(uint16 pc)
 {
 	// skip checking breakpoints when quick fast-forward/restoring snapshot
@@ -1092,6 +1116,20 @@ void c64d_drive1541_check_pc_breakpoint(uint16 pc)
 		debugInterfaceVice->UnlockMutex();
 	}
 	
+}
+
+void c64d_drive1541_check_break_on_unexecuted_code(uint16 pc)
+{
+	if (!debugInterfaceVice->IsBreakOnUnexecutedDrive1541Code()
+		|| c64d_unexecuted_code_snapshot_busy())
+		return;
+
+	CDebugMemoryCell *cell = debugInterfaceVice->symbolsDrive1541->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		c64d_debug_mode_trace(DEBUGGER_MODE_PAUSED, "drive-unexecuted-code");
+	}
 }
 
 // copy of vic state registers for VIC Display

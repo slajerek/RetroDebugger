@@ -35,7 +35,7 @@ bool CDebugMemory::IsExecuteCodeAddress(int address)
 	if (address >= 0 && address < dataAdapter->AdapterGetDataLength())
 	{
 		CDebugMemoryCell *cell = memoryCells[address];
-		return cell->isExecuteCode;
+		return cell->isExecuteCode.load(std::memory_order_relaxed);
 	}
 	
 	return false;

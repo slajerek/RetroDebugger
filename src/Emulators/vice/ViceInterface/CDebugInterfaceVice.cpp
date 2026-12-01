@@ -110,6 +110,7 @@ CDebugInterfaceVice::CDebugInterfaceVice(CViewC64 *viewC64, uint8 *c64memory, bo
 	CreateScreenData();
 
 	audioChannel = NULL;
+	breakOnUnexecutedDrive1541Code.store(false, std::memory_order_relaxed);
 	processPausedVSync.store(true, std::memory_order_release);
 	pointerDeviceType.store(C64_POINTER_NONE, std::memory_order_release);
 	pointerInputActive.store(true, std::memory_order_release);

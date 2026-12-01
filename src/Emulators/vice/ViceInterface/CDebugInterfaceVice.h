@@ -90,6 +90,9 @@ public:
 	
 	virtual float GetEmulationFPS();
 	float numEmulationFPS;
+	std::atomic<bool> breakOnUnexecutedDrive1541Code;
+	virtual void SetBreakOnUnexecutedDrive1541Code(bool enabled) { breakOnUnexecutedDrive1541Code.store(enabled, std::memory_order_relaxed); }
+	virtual bool IsBreakOnUnexecutedDrive1541Code() const { return breakOnUnexecutedDrive1541Code.load(std::memory_order_relaxed); }
 
 	virtual void RunEmulationThread();
 	virtual void DoVSync();

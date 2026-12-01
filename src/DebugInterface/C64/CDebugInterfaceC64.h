@@ -42,6 +42,8 @@ public:
 	virtual CC64BackendCapabilities GetC64BackendCapabilities();
 
 	virtual float GetEmulationFPS();
+	virtual void SetBreakOnUnexecutedDrive1541Code(bool enabled) {}
+	virtual bool IsBreakOnUnexecutedDrive1541Code() const { return false; }
 
 	// this is main emulation cpu cycle counter
 	virtual u64 GetMainCpuCycleCounter();
