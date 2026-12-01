@@ -167,10 +167,37 @@ extern bool c64SettingsShowPositionsInHex;
 extern u8 c64SettingsSelectedJoystick1;
 extern u8 c64SettingsSelectedJoystick2;
 
+enum C64PointerDeviceType
+{
+	C64_POINTER_NONE = 0,
+	C64_POINTER_MOUSE_1351,
+	C64_POINTER_MOUSE_NEOS,
+	C64_POINTER_MOUSE_AMIGA,
+	C64_POINTER_MOUSE_PADDLES,
+	C64_POINTER_MOUSE_CX22,
+	C64_POINTER_MOUSE_ST,
+	C64_POINTER_MOUSE_SMART,
+	C64_POINTER_MOUSE_MICROMYS,
+	C64_POINTER_MOUSE_KOALAPAD,
+	C64_POINTER_LIGHTPEN_UP,
+	C64_POINTER_LIGHTPEN_LEFT,
+	C64_POINTER_LIGHTPEN_DATEL,
+	C64_POINTER_LIGHTGUN_MAGNUM,
+	C64_POINTER_LIGHTGUN_STACK,
+	C64_POINTER_LIGHTPEN_INKWELL,
+	C64_POINTER_DEVICE_COUNT
+};
+
+bool C64PointerDeviceIsMouse(int deviceType);
+bool C64PointerDeviceIsLightPen(int deviceType);
+int C64ResolvePointerDeviceSettings(bool pointerDeviceWasLoaded, int pointerDevice,
+									bool legacyMouseEnabled, int legacyMouseType, u8 *port);
+
 extern bool c64SettingsEmulatedMouseCursorAutoHide;
 extern bool c64SettingsEmulatedMouseC64Enabled;
 extern int c64SettingsEmulatedMouseC64Type;
 extern u8 c64SettingsEmulatedMouseC64Port;
+extern int c64SettingsC64PointerDevice;
 
 // startup
 extern int c64SettingsWaitOnStartup;

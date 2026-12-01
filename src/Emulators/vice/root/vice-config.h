@@ -372,6 +372,9 @@
 /* Enable 1351 mouse support */
 #define HAVE_MOUSE /**/
 
+/* Enable light pen and light gun support */
+#define HAVE_LIGHTPEN /**/
+
 /* Use nanosleep instead of usleep */
 #ifndef _WIN32
 #define HAVE_NANOSLEEP /**/
@@ -999,4 +1002,3 @@ typedef long off_t;
 #define _OFF_T_DEFINED
 #endif
 #endif
-

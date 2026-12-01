@@ -792,10 +792,7 @@ void c64PerformStartupTasksThreaded()
 			viewC64->debugInterfaceC64->ResetHard();
 		}
 
-		if (c64SettingsEmulatedMouseC64Enabled)
-		{
-			viewC64->debugInterfaceC64->EmulatedMouseUpdateSettings();
-		}
+		viewC64->debugInterfaceC64->EmulatedMouseUpdateSettings();
 	}
 
 	// Atari

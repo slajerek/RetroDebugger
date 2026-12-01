@@ -3588,80 +3588,63 @@ void CMainMenuBar::RenderImGui()
 			
 			// TODO: copypasted code ^^^^^^
 			
-			if (ImGui::BeginMenu("Mouse"))
+			if (ImGui::BeginMenu("Mouse / Light Pen"))
 			{
-				if (ImGui::MenuItem("Mouse enabled",
-									NULL,
-									&c64SettingsEmulatedMouseC64Enabled))
+				if (ImGui::BeginMenu("Pointer device"))
 				{
-					debugInterfaceVice->EmulatedMouseEnable(c64SettingsEmulatedMouseC64Enabled);
-					debugInterfaceVice->EmulatedMouseSetType(c64SettingsEmulatedMouseC64Type);
-					C64DebuggerStoreSettings();
-				}
-
-				if (ImGui::MenuItem("Mouse auto-hide cursor",
-									NULL,
-									&c64SettingsEmulatedMouseCursorAutoHide))
-				{
-					C64DebuggerStoreSettings();
-				}
-				
-				if (ImGui::BeginMenu("Mouse type"))
-				{
-					//#define MOUSE_TYPE_1351     0
-					//#define MOUSE_TYPE_NEOS     1
-					//#define MOUSE_TYPE_AMIGA    2
-					//#define MOUSE_TYPE_PADDLE   3
-					//#define MOUSE_TYPE_CX22     4
-					//#define MOUSE_TYPE_ST       5
-					//#define MOUSE_TYPE_SMART    6
-					//#define MOUSE_TYPE_MICROMYS 7
-					//#define MOUSE_TYPE_KOALAPAD 8
-					//#define MOUSE_TYPE_NUM      9
-					
-					std::vector<const char *> mouseTypeNames;
-					mouseTypeNames.push_back("1351");
-					mouseTypeNames.push_back("NEOS");
-					mouseTypeNames.push_back("Amiga");
-					mouseTypeNames.push_back("Paddles");
-					mouseTypeNames.push_back("Atari CX-22");
-					mouseTypeNames.push_back("Atari ST");
-					mouseTypeNames.push_back("Smart");
-					mouseTypeNames.push_back("MicroMys");
-					
-					int i = 0;
-					for (std::vector<const char *>::iterator it = mouseTypeNames.begin(); it != mouseTypeNames.end(); it++)
+					static const char *deviceNames[] = {
+						"None",
+						"Mouse: 1351",
+						"Mouse: NEOS",
+						"Mouse: Amiga",
+						"Mouse: Paddles",
+						"Mouse: Atari CX-22",
+						"Mouse: Atari ST",
+						"Mouse: Smart",
+						"Mouse: MicroMys",
+						"Mouse: KoalaPad",
+						"Light Pen (up trigger)",
+						"Light Pen (left trigger)",
+						"Light Pen (Datel)",
+						"Light Gun (Magnum Light Phaser)",
+						"Light Gun (Stack Light Rifle)",
+						"Light Pen (Inkwell)"
+					};
+					for (int i = 0; i < C64_POINTER_DEVICE_COUNT; i++)
 					{
-						const char *name = *it;
-						bool selected = (i == c64SettingsEmulatedMouseC64Type);
-						if (ImGui::MenuItem(name, NULL, &selected))
+						bool selected = (i == c64SettingsC64PointerDevice);
+						if (ImGui::MenuItem(deviceNames[i], NULL, &selected))
 						{
-							c64SettingsEmulatedMouseC64Type = i;
-							debugInterfaceVice->EmulatedMouseSetType(c64SettingsEmulatedMouseC64Type);
+							c64SettingsC64PointerDevice = i;
+							debugInterfaceVice->EmulatedPointerSetDevice(i);
 							C64DebuggerStoreSettings();
 						}
-						i++;
 					}
-					
 					ImGui::EndMenu();
 				}
-				
-				if (ImGui::BeginMenu("Mouse port"))
+
+				if (ImGui::BeginMenu("Port"))
 				{
 					bool isSelected = (c64SettingsEmulatedMouseC64Port == 0);
 					if (ImGui::MenuItem("Port 1", NULL, &isSelected))
 					{
-						c64SettingsEmulatedMouseC64Port = 0;
+						debugInterfaceVice->EmulatedPointerSetPort(0);
 						C64DebuggerStoreSettings();
 					}
 					isSelected = (c64SettingsEmulatedMouseC64Port == 1);
-					if (ImGui::MenuItem("Port 2", NULL, &isSelected))
+					if (ImGui::MenuItem("Port 2", NULL, &isSelected,
+										!C64PointerDeviceIsLightPen(c64SettingsC64PointerDevice)))
 					{
-						c64SettingsEmulatedMouseC64Port = 1;
+						debugInterfaceVice->EmulatedPointerSetPort(1);
 						C64DebuggerStoreSettings();
 					}
 					ImGui::EndMenu();
 				}
+
+				if (ImGui::MenuItem("Auto-hide cursor",
+									NULL,
+									&c64SettingsEmulatedMouseCursorAutoHide))
+					C64DebuggerStoreSettings();
 				
 				ImGui::EndMenu();
 			}

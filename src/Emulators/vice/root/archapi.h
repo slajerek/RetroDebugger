@@ -46,7 +46,7 @@ int archdep_path_is_relative(const char *path);
 int archdep_expand_path(char **return_path, const char *filename);
 char *archdep_make_backup_filename(const char *fname);
 int archdep_mkdir(const char *pathname, int mode);
-int archdep_stat(const char *file_name, unsigned int *len, unsigned int *isdir);
+int archdep_stat(const char *file_name, size_t *len, unsigned int *isdir);
 int archdep_rename(const char *oldpath, const char *newpath);
 
 /* set permissions of given file to rw, respecting current umask */

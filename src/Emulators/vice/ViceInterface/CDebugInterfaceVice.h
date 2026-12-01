@@ -147,6 +147,23 @@ public:
 	virtual void EmulatedMouseButtonLeft(bool isPressed);
 	virtual void EmulatedMouseButtonMiddle(bool isPressed);
 	virtual void EmulatedMouseButtonRight(bool isPressed);
+	virtual void EmulatedPointerSetDevice(int deviceType);
+	virtual void EmulatedPointerSetPort(int port);
+	virtual void EmulatedPointerSetPosition(int x, int y, bool onScreen);
+	virtual void EmulatedPointerButtonLeft(bool isPressed);
+	virtual void EmulatedPointerButtonRight(bool isPressed);
+	virtual bool IsEmulatedPointerEnabled();
+	virtual bool IsEmulatedLightPenEnabled();
+	void ApplyLightPenInput();
+
+	std::atomic<int> pointerDeviceType;
+	std::atomic<bool> pointerInputActive;
+	std::atomic<unsigned int> lightPenInputSequence;
+	std::atomic<int> lightPenX;
+	std::atomic<int> lightPenY;
+	std::atomic<bool> lightPenOnScreen;
+	std::atomic<bool> lightPenLeftPressed;
+	std::atomic<bool> lightPenRightPressed;
 
 	//
 	virtual int GetCpuPC();

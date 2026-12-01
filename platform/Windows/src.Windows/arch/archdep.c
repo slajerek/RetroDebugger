@@ -676,7 +676,7 @@ int archdep_mkdir(const char *pathname, int mode)
 
 #undef S_ISDIR
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
-int archdep_stat(const char *file_name, unsigned int *len, unsigned int *isdir)
+int archdep_stat(const char *file_name, size_t *len, unsigned int *isdir)
 {
     struct stat statbuf;
 
@@ -814,5 +814,4 @@ const char *archdep_home_path(void)
 #endif
     return home;
 }
-
 

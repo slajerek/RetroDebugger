@@ -1913,6 +1913,7 @@ target_link_libraries(retrodebugger
     ${GTK3_LIBRARIES}
     ${MT_SDL3_LIB}
     ${ALSA_LIBRARIES}
+    $<$<BOOL:${USBSID_SUPPORT}>:${LIBUSB_LIBRARIES}>
 )
 
 if(USBSID_SUPPORT)

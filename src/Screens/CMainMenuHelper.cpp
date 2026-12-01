@@ -1904,10 +1904,7 @@ void CMainMenuHelper::SetupC64Defaults()
 	viewC64->debugInterfaceC64->SetReuSize(c64SettingsReuSize);
 	viewC64->debugInterfaceC64->SetVSPBugEmulation(c64SettingsEmulateVSPBug);
 	
-	if (c64SettingsEmulatedMouseC64Enabled)
-	{
-		viewC64->debugInterfaceC64->EmulatedMouseEnable(c64SettingsEmulatedMouseC64Enabled);
-	}
+	viewC64->debugInterfaceC64->EmulatedPointerSetDevice(c64SettingsC64PointerDevice);
 }
 
 void CMainMenuHelper::LoadDefaultSnapshotAndRun(const char *snapshotResourcePath, int targetModelId)

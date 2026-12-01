@@ -24,6 +24,11 @@ env:
   # the moment MTENGINE_REF is set to a SHA to freeze an engine for a release:
   # then a checkout that does not match the pin must fail the run, not warn.
   MTENGINE_PIN_STRICT: '1'
+  # GCC 14 promotes incompatible pointer assignments in the engine's legacy
+  # bundled minizip C89 source to errors. Keep the app matrix on GCC 13 until
+  # that external source is updated in MTEngineSDL.
+  CC: gcc-13
+  CXX: g++-13
 
 jobs:
   build-linux:
@@ -44,6 +49,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            gcc-13 \
+            g++-13 \
             cmake \
             nasm \
             xvfb \

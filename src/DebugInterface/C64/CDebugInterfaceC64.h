@@ -120,6 +120,13 @@ public:
 	virtual void EmulatedMouseButtonLeft(bool isPressed);
 	virtual void EmulatedMouseButtonMiddle(bool isPressed);
 	virtual void EmulatedMouseButtonRight(bool isPressed);
+	virtual void EmulatedPointerSetDevice(int deviceType);
+	virtual void EmulatedPointerSetPort(int port);
+	virtual void EmulatedPointerSetPosition(int x, int y, bool onScreen);
+	virtual void EmulatedPointerButtonLeft(bool isPressed);
+	virtual void EmulatedPointerButtonRight(bool isPressed);
+	virtual bool IsEmulatedPointerEnabled();
+	virtual bool IsEmulatedLightPenEnabled();
 
 	// debugger control
 	virtual void SetDebugOnC64(bool debugOnC64);

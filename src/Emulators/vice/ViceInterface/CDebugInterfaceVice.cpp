@@ -32,6 +32,8 @@ extern "C" {
 #include "ui.h"
 #include "resources.h"
 #include "cartridge.h"
+#include "joyport.h"
+#include "lightpen.h"
 #include "ViceWrapper.h"
 }
 
@@ -109,6 +111,14 @@ CDebugInterfaceVice::CDebugInterfaceVice(CViewC64 *viewC64, uint8 *c64memory, bo
 
 	audioChannel = NULL;
 	processPausedVSync.store(true, std::memory_order_release);
+	pointerDeviceType.store(C64_POINTER_NONE, std::memory_order_release);
+	pointerInputActive.store(true, std::memory_order_release);
+	lightPenInputSequence.store(0, std::memory_order_release);
+	lightPenX.store(-1, std::memory_order_release);
+	lightPenY.store(-1, std::memory_order_release);
+	lightPenOnScreen.store(false, std::memory_order_release);
+	lightPenLeftPressed.store(false, std::memory_order_release);
+	lightPenRightPressed.store(false, std::memory_order_release);
 	snapshotsManager = new CSnapshotsManager(this);
 
 	for (int sidNum = 0; sidNum < C64_MAX_NUM_SIDS; sidNum++)
@@ -458,6 +468,7 @@ extern "C" {
 void CDebugInterfaceVice::DoVSync()
 {
 //	LOGD("CDebugInterfaceVice::DoVSync: store sid history for sid tracker view");
+	ApplyLightPenInput();
 	UpdateSidDataHistory();
 	CDebugInterfaceC64::DoVSync();
 }
@@ -539,6 +550,15 @@ extern "C" {
 void CDebugInterfaceVice::Shutdown()
 {
 	LOGD("CDebugInterfaceVice::Shutdown");
+
+	pointerInputActive.store(false, std::memory_order_release);
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(-1, std::memory_order_relaxed);
+	lightPenY.store(-1, std::memory_order_relaxed);
+	lightPenOnScreen.store(false, std::memory_order_relaxed);
+	lightPenLeftPressed.store(false, std::memory_order_relaxed);
+	lightPenRightPressed.store(false, std::memory_order_relaxed);
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
 	
 	this->LockMutex();
 	drive_gcr_data_writeback_all();
@@ -1427,47 +1447,28 @@ void c64d_mouse_set_position(int x, int y);
 
 void CDebugInterfaceVice::EmulatedMouseUpdateSettings()
 {
-	// reset mouse
-	set_mouse_enabled(0, NULL);
-	
-	// set mouse enabled as per settings
-	if (c64SettingsEmulatedMouseC64Enabled)
-	{
-		if (set_mouse_enabled((c64SettingsEmulatedMouseC64Enabled ? 1:0), NULL) < 0)
-		{
-			return;
-		}
-		c64d_mouse_set_type(c64SettingsEmulatedMouseC64Type);
-		
-		// set ports
-		joyport_set_device(0, JOYPORT_ID_JOYSTICK);
-		joyport_set_device(1, JOYPORT_ID_JOYSTICK);
-
-		if (c64SettingsEmulatedMouseC64Enabled)
-		{
-			int joyportId = c64d_mouse_type_to_joyportid(c64SettingsEmulatedMouseC64Type);
-			joyport_set_device(c64SettingsEmulatedMouseC64Port, joyportId);
-		}
-	}
+	EmulatedPointerSetDevice(c64SettingsC64PointerDevice);
 }
 
 bool CDebugInterfaceVice::EmulatedMouseEnable(bool enable)
 {
 	c64SettingsEmulatedMouseC64Enabled = enable;
-	EmulatedMouseUpdateSettings();
+	if (enable)
+		EmulatedPointerSetDevice(C64_POINTER_MOUSE_1351 + c64SettingsEmulatedMouseC64Type);
+	else
+		EmulatedPointerSetDevice(C64_POINTER_NONE);
 	return true;
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetType(int mouseType)
 {
 	c64SettingsEmulatedMouseC64Type = mouseType;
-	EmulatedMouseUpdateSettings();
+	EmulatedPointerSetDevice(C64_POINTER_MOUSE_1351 + mouseType);
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetPort(int port)
 {
-	c64SettingsEmulatedMouseC64Port = port;
-	EmulatedMouseUpdateSettings();
+	EmulatedPointerSetPort(port);
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetPosition(int newX, int newY)
@@ -1488,6 +1489,163 @@ void CDebugInterfaceVice::EmulatedMouseButtonMiddle(bool isPressed)
 void CDebugInterfaceVice::EmulatedMouseButtonRight(bool isPressed)
 {
 	mousedrv_button_right(isPressed ? 1:0);
+}
+
+static int C64PointerDeviceToJoyportId(int deviceType)
+{
+	switch (deviceType)
+	{
+		case C64_POINTER_LIGHTPEN_UP:       return JOYPORT_ID_LIGHTPEN_U;
+		case C64_POINTER_LIGHTPEN_LEFT:     return JOYPORT_ID_LIGHTPEN_L;
+		case C64_POINTER_LIGHTPEN_DATEL:    return JOYPORT_ID_LIGHTPEN_DATEL;
+		case C64_POINTER_LIGHTGUN_MAGNUM:   return JOYPORT_ID_LIGHTGUN_Y;
+		case C64_POINTER_LIGHTGUN_STACK:    return JOYPORT_ID_LIGHTGUN_L;
+		case C64_POINTER_LIGHTPEN_INKWELL:  return JOYPORT_ID_LIGHTPEN_INKWELL;
+		default:                            return JOYPORT_ID_NONE;
+	}
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetDevice(int deviceType)
+{
+	if (deviceType < C64_POINTER_NONE || deviceType >= C64_POINTER_DEVICE_COUNT)
+		deviceType = C64_POINTER_NONE;
+
+	if (C64PointerDeviceIsLightPen(deviceType))
+		c64SettingsEmulatedMouseC64Port = 0;
+
+	set_mouse_enabled(0, NULL);
+	joyport_set_device(0, JOYPORT_ID_JOYSTICK);
+	joyport_set_device(1, JOYPORT_ID_JOYSTICK);
+
+	c64SettingsC64PointerDevice = deviceType;
+	c64SettingsEmulatedMouseC64Enabled = C64PointerDeviceIsMouse(deviceType);
+	pointerDeviceType.store(deviceType, std::memory_order_release);
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(-1, std::memory_order_relaxed);
+	lightPenY.store(-1, std::memory_order_relaxed);
+	lightPenOnScreen.store(false, std::memory_order_relaxed);
+	lightPenLeftPressed.store(false, std::memory_order_relaxed);
+	lightPenRightPressed.store(false, std::memory_order_relaxed);
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
+
+	if (C64PointerDeviceIsMouse(deviceType))
+	{
+		int mouseType = deviceType - C64_POINTER_MOUSE_1351;
+		c64SettingsEmulatedMouseC64Type = mouseType;
+		if (set_mouse_enabled(1, NULL) == 0)
+		{
+			c64d_mouse_set_type(mouseType);
+			joyport_set_device(c64SettingsEmulatedMouseC64Port,
+							   c64d_mouse_type_to_joyportid(mouseType));
+		}
+	}
+	else if (C64PointerDeviceIsLightPen(deviceType))
+	{
+		joyport_set_device(0, C64PointerDeviceToJoyportId(deviceType));
+	}
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetPort(int port)
+{
+	c64SettingsEmulatedMouseC64Port = C64PointerDeviceIsLightPen(
+		pointerDeviceType.load(std::memory_order_acquire)) ? 0 : (port == 1 ? 1 : 0);
+	EmulatedPointerSetDevice(pointerDeviceType.load(std::memory_order_acquire));
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetPosition(int x, int y, bool onScreen)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(x, std::memory_order_relaxed);
+	lightPenY.store(y, std::memory_order_relaxed);
+	lightPenOnScreen.store(onScreen, std::memory_order_relaxed);
+	if (!onScreen)
+	{
+		lightPenLeftPressed.store(false, std::memory_order_relaxed);
+		lightPenRightPressed.store(false, std::memory_order_relaxed);
+	}
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
+}
+
+void CDebugInterfaceVice::EmulatedPointerButtonLeft(bool isPressed)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	if (IsEmulatedLightPenEnabled())
+	{
+		lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+		lightPenLeftPressed.store(isPressed, std::memory_order_relaxed);
+		lightPenInputSequence.fetch_add(1, std::memory_order_release);
+	}
+	else
+		EmulatedMouseButtonLeft(isPressed);
+}
+
+void CDebugInterfaceVice::EmulatedPointerButtonRight(bool isPressed)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	if (IsEmulatedLightPenEnabled())
+	{
+		lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+		lightPenRightPressed.store(isPressed, std::memory_order_relaxed);
+		lightPenInputSequence.fetch_add(1, std::memory_order_release);
+	}
+	else
+		EmulatedMouseButtonRight(isPressed);
+}
+
+bool CDebugInterfaceVice::IsEmulatedPointerEnabled()
+{
+	return pointerDeviceType.load(std::memory_order_acquire) != C64_POINTER_NONE;
+}
+
+bool CDebugInterfaceVice::IsEmulatedLightPenEnabled()
+{
+	return C64PointerDeviceIsLightPen(pointerDeviceType.load(std::memory_order_acquire));
+}
+
+void CDebugInterfaceVice::ApplyLightPenInput()
+{
+	if (!pointerInputActive.load(std::memory_order_acquire)
+		|| !IsEmulatedLightPenEnabled())
+		return;
+
+	unsigned int sequenceBefore;
+	unsigned int sequenceAfter;
+	int x;
+	int y;
+	bool onScreen;
+	bool leftPressed;
+	bool rightPressed;
+	for (;;)
+	{
+		sequenceBefore = lightPenInputSequence.load(std::memory_order_acquire);
+		if (sequenceBefore & 1)
+			continue;
+		x = lightPenX.load(std::memory_order_relaxed);
+		y = lightPenY.load(std::memory_order_relaxed);
+		onScreen = lightPenOnScreen.load(std::memory_order_relaxed);
+		leftPressed = lightPenLeftPressed.load(std::memory_order_relaxed);
+		rightPressed = lightPenRightPressed.load(std::memory_order_relaxed);
+		sequenceAfter = lightPenInputSequence.load(std::memory_order_acquire);
+		if (sequenceBefore == sequenceAfter && !(sequenceAfter & 1))
+			break;
+	}
+
+	int buttons = 0;
+	if (onScreen && leftPressed)
+		buttons |= LP_HOST_BUTTON_LEFT;
+	if (onScreen && rightPressed)
+		buttons |= LP_HOST_BUTTON_RIGHT;
+	lightpen_update(0,
+					onScreen ? x : -1,
+					onScreen ? y : -1,
+					buttons);
 }
 
 int CDebugInterfaceVice::GetCpuPC()
