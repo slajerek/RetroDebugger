@@ -35,6 +35,11 @@ $verFile = Join-Path $Root 'src\C64D_Version.h'
 $m = Select-String -Path $verFile -Pattern 'RETRODEBUGGER_VERSION_STRING\s*"([^"]*)"'
 if (-not $m) { throw "Could not parse RETRODEBUGGER_VERSION_STRING from $verFile" }
 $Version = $m.Matches[0].Groups[1].Value
+$ReleaseChannel = if ($env:RD_RELEASE_CHANNEL) { $env:RD_RELEASE_CHANNEL } else { 'unstable' }
+if ($ReleaseChannel -notin @('stable', 'unstable')) {
+    throw 'RD_RELEASE_CHANNEL must be stable or unstable'
+}
+$env:CL = "$($env:CL) /DRETRODEBUGGER_RELEASE_CHANNEL=\`"$ReleaseChannel\`""
 
 # --- ensure sibling deps exist (build-windows.ps1 assumes they do) ---
 $Parent = Split-Path -Parent $Root

@@ -24,6 +24,9 @@ cd "$ROOT"
 
 VERSION="$(rd_version "$ROOT")"
 [ -n "$VERSION" ] || { echo "ERROR: could not parse RETRODEBUGGER_VERSION_STRING" >&2; exit 1; }
+RD_RELEASE_CHANNEL="${RD_RELEASE_CHANNEL:-unstable}"
+case "$RD_RELEASE_CHANNEL" in stable|unstable) ;; *) echo "ERROR: RD_RELEASE_CHANNEL must be stable or unstable" >&2; exit 1 ;; esac
+export OTHER_CPLUSPLUSFLAGS="${OTHER_CPLUSPLUSFLAGS:-} -DRETRODEBUGGER_RELEASE_CHANNEL=\\\"$RD_RELEASE_CHANNEL\\\""
 
 RELEASE_NAME="RetroDebugger-v$VERSION"
 ARTIFACT_NAME="RetroDebugger-v$VERSION-macos"   # universal: no arch suffix

@@ -30,3 +30,9 @@ starting from the first public releases lives in
   driver (Zadig), as with VICE. The engine and its "USBSID-Pico" settings menu  
   are listed only when a board is attached at startup. The board is muted on  
   pause and above 100% speed or in warp.
+- Settings are kept per release: each version and channel (stable or
+  unstable) gets its own settings profile, seeded on first start from the
+  newest compatible earlier one, so trying a development build no longer
+  changes the settings of an installed release. Release packages choose the
+  channel with `RD_RELEASE_CHANNEL`.
+- The layout lock checkbox is now labelled "Locked layout"

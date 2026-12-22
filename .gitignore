@@ -74,9 +74,10 @@ docs/**/__pycache__/
 **/*.pyc
 .superpowers/
 .claude/
+/docs/superpowers/
 /build-macos/
 
-# Test output: the XParty suite writes these into the repo root, one or two
+# Test output: plugin test suites write these into the repo root, one or two
 # per --run-suite run. They are test artefacts, not work, and an untracked
 # file here fails every "tree must be clean before branching" check.
 xpartyanniversary-*.prg
@@ -95,4 +96,3 @@ xpartyanniversary-*.prg
 #   never meant to appear as scratch inside the tree.
 build
 /claude/
-/docs/superpowers/

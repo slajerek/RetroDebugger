@@ -10280,8 +10280,8 @@
 				CURRENT_PROJECT_VERSION = 1.0.1;
 				DEVELOPMENT_TEAM = APV7Y7Q9JY;
 				ENABLE_HARDENED_RUNTIME = YES;
-				EXCLUDED_RECURSIVE_SEARCH_PATH_SUBDIRECTORIES = "$(inherited) libusbsiddrv";
 				GCC_C_LANGUAGE_STANDARD = c17;
+				EXCLUDED_RECURSIVE_SEARCH_PATH_SUBDIRECTORIES = "$(inherited) libusbsiddrv";
 				HEADER_SEARCH_PATHS = (
 					"$(MT_CAPS_INCLUDE_DIR)",
 					"$(PROJECT_DIR)/../../../MTEngineSDL/platform/MacOS/src.MacOS/**",
@@ -10293,7 +10293,7 @@
 					"$(PROJECT_DIR)/../../../MTEngineSDL/src/Engine/Tests",
 					"$(PROJECT_DIR)/../../src/Emulators/vice/**",
 					"$(PROJECT_DIR)/../../src/Plugins",
-				"$(PROJECT_DIR)/../../src/**",
+					"$(PROJECT_DIR)/../../src/**",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/src.MacOS/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Retro Debugger";
@@ -10340,8 +10340,8 @@
 				DEVELOPMENT_TEAM = APV7Y7Q9JY;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_TESTABILITY = YES;
-				EXCLUDED_RECURSIVE_SEARCH_PATH_SUBDIRECTORIES = "$(inherited) libusbsiddrv";
 				GCC_C_LANGUAGE_STANDARD = c17;
+				EXCLUDED_RECURSIVE_SEARCH_PATH_SUBDIRECTORIES = "$(inherited) libusbsiddrv";
 				GCC_OPTIMIZATION_LEVEL = 3;
 				HEADER_SEARCH_PATHS = (
 					"$(MT_CAPS_INCLUDE_DIR)",
@@ -10354,7 +10354,7 @@
 					"$(PROJECT_DIR)/../../../MTEngineSDL/src/Engine/Tests",
 					"$(PROJECT_DIR)/../../src/Emulators/vice/**",
 					"$(PROJECT_DIR)/../../src/Plugins",
-				"$(PROJECT_DIR)/../../src/**",
+					"$(PROJECT_DIR)/../../src/**",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/src.MacOS/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Retro Debugger";

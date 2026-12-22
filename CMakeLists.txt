@@ -134,7 +134,6 @@ include_directories(${GTK3_INCLUDE_DIRS})
 link_directories(${GTK3_LIBRARY_DIRS})
 add_definitions(${GTK3_CFLAGS_OTHER})
 find_package(ALSA REQUIRED)
-
 # USBSID-Pico SID engine (needs libusb-1.0). ON when libusb is found, OFF otherwise.
 pkg_check_modules(LIBUSB libusb-1.0)
 if(LIBUSB_FOUND)
@@ -152,6 +151,7 @@ if(USBSID_SUPPORT)
     include_directories(${LIBUSB_INCLUDE_DIRS})
     link_directories(${LIBUSB_LIBRARY_DIRS})
 endif()
+
 
 # The bundled libpng (1.5.2, in MTEngineSDL) is what actually gets linked into the
 # binary. pkg-config for gtk+-3.0 drags in -I/usr/include/libpng16, which lands in the
@@ -214,7 +214,7 @@ include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/implot"
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/imgui-notify"
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/jpeg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/jpeg/jpeg-9a"
+    "${MT_CAPS_LIBS_DIR}/jpeg/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/libjson"
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/libjson/_internal/Dependencies/libbase64++"
     "${CMAKE_CURRENT_SOURCE_DIR}/../MTEngineSDL/src/Engine/Libs/libjson/_internal/Dependencies/mempool++"
@@ -1510,7 +1510,6 @@ add_library(EmulatorVice STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Emulators/vice/joyport/trapthem_snespad.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Emulators/vice/joyport/waasoft_dongle.c"
 )
-
 if(USBSID_SUPPORT)
     set(USBSID_C_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Emulators/vice/sid/usbsid.c"
@@ -1528,6 +1527,7 @@ if(USBSID_SUPPORT)
     set_source_files_properties(${USBSID_C_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-Werror=implicit-function-declaration")
 endif()
+
 
 add_executable(retrodebugger
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RetroDebuggerAppInit.cpp"
@@ -1915,7 +1915,3 @@ target_link_libraries(retrodebugger
     ${ALSA_LIBRARIES}
     $<$<BOOL:${USBSID_SUPPORT}>:${LIBUSB_LIBRARIES}>
 )
-
-if(USBSID_SUPPORT)
-    target_link_libraries(retrodebugger ${LIBUSB_LIBRARIES})
-endif()

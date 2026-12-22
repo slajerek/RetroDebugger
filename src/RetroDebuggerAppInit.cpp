@@ -157,6 +157,48 @@ const char *MT_GetSettingsFolderName()
 	return "RetroDebugger";
 }
 
+const char *MT_GetSettingsReleaseIdentity()
+{
+	if (C64D_IsAutomatedRunCommandLine())
+		return nullptr;
+	static const char identity[] =
+		"v" RETRODEBUGGER_VERSION_STRING "-" RETRODEBUGGER_RELEASE_CHANNEL;
+	return identity;
+}
+
+static bool C64D_ExcludeMigratedSetting(const char *relativePath,
+	bool isDirectory, void *)
+{
+	std::string path(relativePath ? relativePath : "");
+	std::string name = path.substr(path.find_last_of('/') == std::string::npos
+		? 0 : path.find_last_of('/') + 1);
+	if (name == "crash-reports" || name == "Cache")
+		return true;
+	if (name.size() >= 17 &&
+		name.compare(name.size() - 17, 17, ".pre-hidpi-backup") == 0)
+		return true;
+	if (!isDirectory &&
+		(name.size() >= 4 && (name.compare(name.size() - 4, 4, ".log") == 0 ||
+		 name.compare(name.size() - 4, 4, ".tmp") == 0)))
+		return true;
+	return name.size() >= 5 && name.compare(name.size() - 5, 5, ".lock") == 0;
+}
+
+MTSettingsMigrationResult MT_MigrateSettings(
+	const MTSettingsMigrationContext *context)
+{
+	if (!context->sourcePath)
+		return MTSettingsMigrationResult::StartClean;
+	MTSettingsCopyError error;
+	if (!MT_CopySettingsTree(context, C64D_ExcludeMigratedSetting, nullptr, &error))
+	{
+		LOGError("Settings copy failed at '%s': %d",
+			error.relativePath.c_str(), error.error.value());
+		return MTSettingsMigrationResult::Failed;
+	}
+	return MTSettingsMigrationResult::Success;
+}
+
 void MT_GetDefaultWindowPositionAndSize(int *defaultWindowPosX, int *defaultWindowPosY, int *defaultWindowWidth, int *defaultWindowHeight, bool *maximized)
 {
 	// First run only -- once the window has been moved or resized these are

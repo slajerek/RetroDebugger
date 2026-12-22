@@ -4177,7 +4177,7 @@ void CMainMenuBar::RenderImGui()
 				saveLayout = true;
 			}
 			
-			ImGui::Checkbox("Preserve views layout", &doNotUpdateViewsPosition);
+			ImGui::Checkbox("Locked layout", &doNotUpdateViewsPosition);
 
 			if (layoutData->keyShortcut != NULL)
 			{
