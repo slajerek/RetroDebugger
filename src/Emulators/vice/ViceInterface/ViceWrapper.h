@@ -233,6 +233,8 @@ void c64d_c64_check_irqvic_breakpoint();
 void c64d_c64_check_irqcia_breakpoint(int ciaNum);
 void c64d_c64_check_irqnmi_breakpoint();
 void c64d_debug_pause_check(int allowRestore);
+int c64d_is_monitor_command_thread(void);
+void c64d_set_monitor_command_thread(int isActive);
 
 // c64d: deferred PC change requested by the debugger (CDebugInterfaceVice::MakeJmpC64).
 // c64d_set_c64_pc() queues a VICE trap to write the CPU's PC, but that trap is only
