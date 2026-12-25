@@ -9,10 +9,7 @@
 #include "CMainMenuBar.h"
 #include "C64Tools.h"
 
-// TODO: generalize CRenderBackendOpenGL4
-#include "CRenderBackendOpenGL4.h"
-#include "CRenderShaderCRTMonitorOpenGL4.h"
-#include "CRenderShaderOpenGL4ShaderToy.h"
+#include "CRTMonitorShaderFactory.h"
 
 CViewEmulatorScreen::CViewEmulatorScreen(const char *name, float posX, float posY, float posZ, float sizeX, float sizeY,
 										 CDebugInterface *debugInterface)
@@ -23,9 +20,24 @@ CViewEmulatorScreen::CViewEmulatorScreen(const char *name, float posX, float pos
 	imGuiNoWindowPadding = true;
 	imGuiNoScrollbar = true;
 	
-	CRenderBackendOpenGL4 *renderBackend = CRenderBackendOpenGL4::GetRenderBackendOpenGL4();
-	shaderCRT = new CRenderShaderCRTMonitorOpenGL4(renderBackend, "CRT Monitor", debugInterface->GetScreenSizeX(), debugInterface->GetScreenSizeY());
-//	shaderCRT = new CRenderShaderOpenGL4ShaderToy(renderBackend, "Shader Toy", (float)debugInterface->GetScreenSizeX(), (float)debugInterface->GetScreenSizeY());
+	// Built through the factory, so the CRT filter follows whichever backend is
+	// active instead of naming OpenGL. The previous guard existed only because
+	// GetRenderBackendOpenGL4() SYS_FatalExit()s on a non-GL backend and this
+	// runs during view construction, before any window exists -- so an unguarded
+	// call killed the app at launch under Metal. There is now a Metal port, so
+	// the guard is no longer the difference between a filter and no app.
+	//
+	// NULL is still handled: c64d without a CRT filter is fine, c64d with a
+	// blank screen is not.
+	shaderCRT = CreateCRTMonitorShader("CRT Monitor",
+									   debugInterface->GetScreenSizeX(),
+									   debugInterface->GetScreenSizeY());
+	if (shaderCRT == NULL)
+	{
+		LOGError("CViewEmulatorScreen: render backend '%s' has no CRT monitor shader; "
+				 "the emulator screen will draw unshaded", VID_GetCurrentRenderBackendName());
+	}
+//	shaderCRT = CreateShaderToyShader("Shader Toy", (float)debugInterface->GetScreenSizeX(), (float)debugInterface->GetScreenSizeY());
 
 	char *buf = SYS_GetCharBuf();
 	sprintf(buf, "%s##EnableShaderCRT", name);
@@ -333,10 +345,15 @@ bool CViewEmulatorScreen::KeyDown(u32 keyCode, bool isShift, bool isAlt, bool is
 	
 	keyCode = ConvertKeyCode(keyCode, isShift, isAlt, isControl, isSuper);
 
-	bool consumed = debugInterface->KeyboardDown(keyCode);
+	// The result says whether the key was queued for the emulated machine, which
+	// is what the remote API reports. It does not mean the key was consumed: with
+	// c64SettingsEmulatorScreenBypassKeyboardShortcuts the shortcut table is
+	// checked only after this view, so returning true here would disable every
+	// shortcut whose key also exists on the emulated keyboard.
+	debugInterface->KeyboardDown(keyCode);
 	PostDebugInterfaceKeyDown(keyCode, isShift, isAlt, isControl, isSuper);
 	debugInterface->UnlockIoMutex();
-	return consumed;
+	return false;
 }
 
 bool CViewEmulatorScreen::KeyDownRepeat(u32 keyCode, bool isShift, bool isAlt, bool isControl, bool isSuper)
@@ -408,12 +425,13 @@ bool CViewEmulatorScreen::KeyUp(u32 keyCode, bool isShift, bool isAlt, bool isCo
 
 	keyCode = ConvertKeyCode(keyCode, isShift, isAlt, isControl, isSuper);
 	
-	bool consumed = debugInterface->KeyboardUp(keyCode);
+	// queued, not consumed -- see KeyDown()
+	debugInterface->KeyboardUp(keyCode);
 	PostDebugInterfaceKeyUp(keyCode, isShift, isAlt, isControl, isSuper);
 	
 	debugInterface->UnlockIoMutex();
 	
-	return consumed;
+	return false;
 }
 
 void CViewEmulatorScreen::JoystickDown(int port, u32 axis)

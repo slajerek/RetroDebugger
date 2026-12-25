@@ -7,6 +7,18 @@
 #include "CDebugSymbolsSegment.h"
 #include "CDebugBreakpointsAddr.h"
 #include "CDebugBreakpointAddr.h"
+#include "CDosStatusTask.h"
+#include "CDiskDirectoryProtocol.h"
+#include "CDiskDirectoryRequest.h"
+#include "CDataAdapterViceDiskDirectory.h"
+#include "CDiskImageD64.h"
+
+extern "C" {
+disk_image_t *c64d_get_drive_disk_image(int driveId);
+unsigned int c64d_get_drive_is_disk_attached(int driveId);
+}
+#include "CDrive1541Control.h"
+#include "ViceWrapper.h"
 
 extern "C" {
 	unsigned long c64d_get_vice_drivecpu_clk(int driveNum);
@@ -88,12 +100,134 @@ CDebuggerServerApiVice::CDebuggerServerApiVice(CDebugInterface *debugInterface)
 	this->sidData = new CSidData();
 }
 
+static json ReadMountedDiskDirectory(CDebugInterfaceVice *vice, int device)
+{
+	CDiskDirectoryTryLock interfaceLock(vice->breakpointsMutex);
+	if (!interfaceLock.locked) return {{"status", "unavailable"}, {"reason", "interface_locked"}};
+	CDiskDirectoryTryLock ioLock(vice->ioMutex);
+	if (!ioLock.locked) return {{"status", "unavailable"}, {"reason", "media_locked"}};
+
+	const int driveId = device-8;
+	if (!c64d_get_drive_is_disk_attached(driveId))
+		return {{"status", "unavailable"}, {"reason", "no_mounted_disk"}};
+	disk_image_t *image = c64d_get_drive_disk_image(driveId);
+	// Mounted true-drive bytes, never a newly opened/persisted host substitute.
+	CDataAdapterViceDiskDirectory adapter(vice->symbolsDrive1541DiskContents, driveId, image);
+	if (std::string(adapter.status) != "ok")
+		return {{"status", adapter.status}, {"reason", adapter.reason}};
+	CDiskImageD64 directory(&adapter);
+	json result = {{"device", device}, {"source", "mounted_gcr"},
+		{"imageType", adapter.imageType}, {"imagePath", adapter.imagePath},
+		{"complete", directory.isDirectoryValid}};
+	if (!directory.isDirectoryValid)
+	{
+		result["status"] = directory.directoryPartial ? "partial" : directory.directoryStatus;
+		result["reason"] = directory.directoryStatus;
+		result["errorTrack"] = directory.directoryErrorTrack;
+		result["errorSector"] = directory.directoryErrorSector;
+		result["directorySectorsRead"] = directory.directorySectorsRead;
+		return result; // No partial entries, header, or invented free-block count.
+	}
+	result["status"] = directory.directoryStatus;
+	result["diskName"] = DirectoryName(directory.diskName, 16);
+	result["diskId"] = DirectoryName(directory.diskId, 7);
+	result["freeBlocks"] = directory.numFreeSectors;
+	result["freeBlocksScope"] = "standard_35_tracks_excluding_directory_track";
+	result["entries"] = json::array();
+	for (const auto *entry : directory.fileEntries)
+	{
+		result["entries"].push_back({{"name", DirectoryName(entry->fileName, 16)},
+			{"type", CDiskImageD64::FileEntryTypeToStr(entry->fileType)}, {"typeCode", entry->fileType},
+			{"blocks", entry->fileSize}, {"closed", entry->closed}, {"locked", entry->locked},
+			{"startTrack", entry->track}, {"startSector", entry->sector}});
+	}
+	return result;
+}
+
 void CDebuggerServerApiVice::RegisterEndpoints(CDebuggerServer *server)
 {
 	CDebuggerServerApi::RegisterEndpoints(server);
 
 	char *buf = SYS_GetCharBuf();
 	const char *plat = debugInterface->GetPlatformNameEndpointString();
+
+	// Non-consuming, qualified native C64 DOS-status observation.
+	{
+		EndpointDescriptor desc;
+		desc.fn = "c64/drive/dosStatus";
+		desc.platform = "c64";
+		desc.category = "media";
+		desc.description = "Copy qualified buffered DOS status without IEC access or machine control; check outcome";
+		server->AddEndpointFunction(desc, [this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+		{
+			if (string(debugInterface->GetPlatformNameEndpointString()) != "c64"
+				|| binaryDataSize != 0 || !params.contains("device") || !params["device"].is_number_integer()
+				|| params["device"] < 8 || params["device"] > 11)
+				return server->PrepareResult(HTTP_BAD_REQUEST, token,
+					{{"error", "native C64 device must be an integer from 8 to 11; no binary input"}}, NULL, 0);
+			unsigned int device = params["device"].get<unsigned int>();
+			auto s = DosStatus::Observe(debugInterfaceVice, device);
+			json result = {{"device", device}, {"platform", "c64"}, {"outcome", s.outcome},
+				{"available", s.outcome == "complete"}, {"reason", s.reason}, {"backend", s.backend},
+				{"observation", "buffered-state-not-fresh-IEC"}, {"rawBytes", s.raw},
+				{"interpretation", "bounded status syntax; not media health or proof of stock DOS execution"}};
+			result["mediaPresent"] = s.mediaKnown ? json(s.mediaPresent) : json(nullptr);
+			if (!s.raw.empty())
+			{
+				result["pointer"] = s.pointer;
+				result["end"] = s.end;
+			}
+			if (s.backend == "true-drive-rom-workspace")
+			{
+				if (s.driveType) result["driveType"] = s.driveType;
+				if (!s.firmwareSha256.empty()) result["firmwareSha256"] = s.firmwareSha256;
+				if (!s.raw.empty())
+				{
+					result["rawAddress"] = 0x2D5;
+					result["channelState"] = s.channelState;
+				}
+			}
+			else if (s.backend == "virtual-command-channel" && s.mediaKnown)
+			{
+				result["mode"] = s.mode;
+				result["readMode"] = s.readMode;
+				result["lastCode"] = s.lastCode;
+			}
+			if (s.outcome == "complete")
+			{
+				result["text"] = s.text;
+				result["code"] = s.code;
+				result["track"] = s.track;
+				result["sector"] = s.sector;
+			}
+			// Refusals are structured observations, not invented status payloads.
+			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+		});
+	}
+
+	// Native VICE only, with one retained request across endpoint registrations.
+	{
+		static auto directorySlot = std::make_shared<std::atomic<bool>>(false);
+		auto slot = directorySlot;
+		EndpointDescriptor desc;
+		desc.fn = "c64/disk/directory";
+		desc.platform = "c64";
+		desc.category = "media";
+		desc.description = "Read the mounted D64/G64 standard DOS directory without opening a browser, flushing, or changing run/pause";
+		server->AddEndpointFunction(desc, [this, server, slot](const string token, json params,
+			unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+		{
+			int device;
+			if (!ParseDiskDirectoryDevice(params, device) || binaryDataSize != 0)
+				return server->PrepareResult(HTTP_NOT_ACCEPTABLE, token,
+					{{"status", "invalid_parameters"}, {"reason", "device_must_be_integer_8_to_11"}}, NULL, 0);
+			auto *vice = debugInterfaceVice;
+			json result = RequestDiskDirectory(vice, slot, [vice, device] { return ReadMountedDiskDirectory(vice, device); });
+			result["device"] = device;
+			if (!result.contains("complete")) result["complete"] = false;
+			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+		});
+	}
 
 	// save PRG
 	{
@@ -780,6 +914,57 @@ void CDebuggerServerApiVice::RegisterEndpoints(CDebuggerServer *server)
 		});
 	}
 
+	// Observed whole-emulator pause for drive8 work; no stepping or auto-resume.
+	{
+		sprintf(buf, "%s/drive1541/pause", plat);
+		EndpointDescriptor desc;
+		desc.fn = buf; desc.platform = plat; desc.category = "cpu";
+		desc.description = "Request whole-emulator pause for drive8 and observe parked state within a wait budget";
+		server->AddEndpointFunction(desc, [server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+		{
+			int timeoutMs;
+			if (!Drive1541Control::ParsePause(params, false, timeoutMs))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "invalid_drive_pause_arguments"}}, NULL, 0);
+			c64d_drive1541_pause_result_t observed;
+			int status = c64d_drive1541_pause(timeoutMs, &observed);
+			const char *outcome = status == C64D_DRIVE_PAUSE_OBSERVED ? "paused_observed"
+				: status == C64D_DRIVE_PAUSE_TIMEOUT ? "timeout"
+				: status == C64D_DRIVE_CONTROL_BUSY ? "busy" : "unavailable";
+			json result = {{"device", 8}, {"outcome", outcome}, {"pauseRequested", observed.pauseRequested != 0},
+				{"debugMode", observed.debugMode}, {"parked", observed.parked != 0}, {"timeoutMs", timeoutMs}};
+			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+		});
+	}
+
+	// Owned target observation, independent of user/temporary breakpoint containers.
+	{
+		sprintf(buf, "%s/drive1541/run-until", plat);
+		EndpointDescriptor desc;
+		desc.fn = buf; desc.platform = plat; desc.category = "cpu";
+		desc.description = "Run an initially paused emulator toward a drive8 PC with an owned target and bounded wait";
+		server->AddEndpointFunction(desc, [server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+		{
+			int address, timeoutMs;
+			if (!Drive1541Control::ParseRunUntil(params, false, address, timeoutMs))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "invalid_drive_run_until_arguments"}}, NULL, 0);
+			c64d_drive1541_run_result_t observed;
+			int status = c64d_drive1541_run_until(address, timeoutMs, &observed);
+			const char *outcome = status == C64D_DRIVE_TARGET_OBSERVED ? "target_observed"
+				: status == C64D_DRIVE_ALREADY_AT_TARGET ? "already_at_target"
+				: status == C64D_DRIVE_STOPPED_UNKNOWN ? "stopped_unknown"
+				: status == C64D_DRIVE_RUN_TIMEOUT ? "timeout"
+				: status == C64D_DRIVE_NOT_PAUSED ? "not_paused"
+				: status == C64D_DRIVE_CONTROL_BUSY ? "busy" : "unavailable";
+			json result = {{"device", 8}, {"address", address}, {"outcome", outcome}, {"requestId", observed.requestId},
+				{"initialPC", observed.initialPc < 0 ? json(nullptr) : json(observed.initialPc)},
+				{"hitPC", observed.ownedTargetHit ? json(address) : json(nullptr)},
+				{"ownedTargetHit", observed.ownedTargetHit != 0}, {"resumed", observed.resumed != 0},
+				{"pauseRequested", observed.pause.pauseRequested != 0}, {"debugMode", observed.pause.debugMode},
+				{"parked", observed.pause.parked != 0}, {"timeoutMs", timeoutMs}};
+			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+		});
+	}
+
 	// Drive 1541 CPU status
 	{
 		sprintf(buf, "%s/drive1541/cpu/status", plat);
@@ -828,18 +1013,30 @@ void CDebuggerServerApiVice::RegisterEndpoints(CDebuggerServer *server)
 		desc.fn = buf;
 		desc.platform = plat;
 		desc.category = "cpu";
-		desc.description = "Get 1541 drive state (PC and RAM size)";
+		desc.description = "Sample drive8 registers, full flags, cycles, model, and pause observation without changing execution";
 		server->AddEndpointFunction(desc, [this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
 		{
-			json result;
+			if (!Drive1541Control::ParseState(params, false))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "invalid_drive_state_arguments"}}, NULL, 0);
+			json result = {{"device", 8}, {"available", false}, {"outcome", "unavailable"}, {"consistency", "best_effort"},
+				{"pc", nullptr}, {"ramSize", nullptr}, {"a", nullptr}, {"x", nullptr}, {"y", nullptr}, {"sp", nullptr},
+				{"flags", nullptr}, {"cycle", nullptr}, {"model", nullptr}, {"modelName", nullptr}, {"headTrackPosition", nullptr}};
 			{
+				// Existing API locking convention, not a coherent running-CPU snapshot.
 				CDebugInterfaceMutexGuard lock(debugInterfaceVice);
-
-				result["pc"] = debugInterfaceVice->GetDrive1541PC();
-
+				result["debugMode"] = c64d_debug_mode_get();
+				result["parked"] = c64d_is_cpu_parked_in_pause_loop() != 0;
 				CDataAdapter *da = debuggerApiVice->GetDataAdapterDrive1541MemoryDirectRAM();
-				if (da)
-					result["ramSize"] = da->AdapterGetDataLength();
+				c64d_drive1541_state_t state;
+				if (debugInterfaceVice->isRunning && da && c64d_drive1541_sample_state(&state))
+				{
+					result["available"] = true; result["outcome"] = "sampled";
+					result["pc"] = state.pc; result["ramSize"] = da->AdapterGetDataLength();
+					result["a"] = state.a; result["x"] = state.x; result["y"] = state.y;
+					result["sp"] = state.sp; result["flags"] = state.flags; result["cycle"] = state.cycle;
+					result["model"] = state.model; result["modelName"] = state.model == 1541 ? "1541" : "1541-II";
+					result["headTrackPosition"] = state.headTrackPosition;
+				}
 			}
 			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 		});

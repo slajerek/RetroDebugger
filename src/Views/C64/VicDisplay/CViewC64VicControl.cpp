@@ -664,20 +664,38 @@ void CViewC64VicControl::SetPosition(float posX, float posY, float posZ, float s
 	px = startX;
 	
 	float listSizeX = 25.0f * scale; //lstScreenAddresses->sizeX;
-	float listSizeY = 50.0f * scale;
 	float listGapY = 3.0f;
 	float listGapX = 1.0f;
-	
-	lblScreenAddress->SetPosition(px, py, posZ, lblScreenAddress->sizeX, lblScreenAddress->sizeY);
+	float labelSizeY = 4.0f * scale;
+
+	// Keep the controls at the bottom of the view and let the address lists
+	// consume all remaining vertical space. The bitmap list needs only enough
+	// room for its eight entries, so it is anchored above the controls and the
+	// charset list fills the rest of the right column.
+	const float bottomMargin = buttonSizeY * 0.1f;
+	const float controlsHeight = buttonSizeY * 5.0f + gapY2 * 3.0f + gapY * 2.0f;
+	float controlsY = posY + sizeY - bottomMargin - controlsHeight;
+	float listsTop = py + labelSizeY;
+	float listsBottom = controlsY - listGapY;
+	float listSizeY = listsBottom - listsTop;
+	if (listSizeY < buttonSizeY)
+		listSizeY = buttonSizeY;
+	float listBitmapSizeY = 32.0f * scale;
+	float bitmapLabelY = listsBottom - listBitmapSizeY - labelSizeY;
+	float charsetListSizeY = bitmapLabelY - listGapY - listsTop;
+	if (charsetListSizeY < buttonSizeY)
+		charsetListSizeY = buttonSizeY;
+
+	lblScreenAddress->SetPosition(px, py, posZ, listSizeX, labelSizeY);
 	lblScreenAddress->SetFontSize(fontScale*3.0f);
 
 	px += listSizeX;
 	
-	lblCharsetAddress->SetPosition(px, py, posZ, lblCharsetAddress->sizeX, lblCharsetAddress->sizeY);
+	lblCharsetAddress->SetPosition(px, py, posZ, listSizeX, labelSizeY);
 	lblCharsetAddress->SetFontSize(fontScale*3.0f);
 
 	px = startX + listGapX;
-	py += lblScreenAddress->sizeY;
+	py = listsTop;
 	
 	
 	lstScreenAddresses->SetPosition(px, py, posZ, listSizeX, listSizeY);
@@ -685,23 +703,22 @@ void CViewC64VicControl::SetPosition(float posX, float posY, float posZ, float s
 	
 	px += listSizeX + listGapX;
 	
-	lstCharsetAddresses->SetPosition(px, py, posZ, listSizeX, listSizeY);
+	lstCharsetAddresses->SetPosition(px, py, posZ, listSizeX, charsetListSizeY);
 	lstCharsetAddresses->fontSize = lstFontSize;
 	
-	py += listSizeY + listGapY;
+	py = bitmapLabelY;
 	
 	px = startX + listSizeX + listGapX;
-	lblBitmapAddress->SetPosition(px, py, posZ, lblBitmapAddress->sizeX, lblBitmapAddress->sizeY);
+	lblBitmapAddress->SetPosition(px, py, posZ, listSizeX, labelSizeY);
 	lblBitmapAddress->SetFontSize(fontScale*3.0f);
 
-	py += lblBitmapAddress->sizeY;
+	py += labelSizeY;
 	
-	float listBitmapSizeY = 32.0f * scale;
 	lstBitmapAddresses->SetPosition(px, py, posZ, listSizeX, listBitmapSizeY);
 	lstBitmapAddresses->fontSize = lstFontSize;
 
 	px = startX + listGapX;
-	py += listBitmapSizeY + listGapY;
+	py = controlsY;
 	
 	btnApplyScrollRegister->SetPosition(px, py, posZ, buttonSizeX, buttonSizeY);
 	btnApplyScrollRegister->SetFont(font, fontScale);

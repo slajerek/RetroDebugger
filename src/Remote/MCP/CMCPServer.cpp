@@ -1,10 +1,14 @@
 #include "CMCPServer.h"
+#include "CDiskDirectoryProtocol.h"
 #include "CMCPBridgeClient.h"
 #include "CDebuggerServer.h"
 #include "C64D_Version.h"
 #include "CViewC64.h"
 #include "CDebugInterface.h"
 #include "CDebuggerServerApi.h"
+#include "C64DShutdown.h"
+#include "CTimelineNavigation.h"
+#include "CDrive1541Control.h"
 #include "DBG_Log.h"
 
 #include <iostream>
@@ -14,7 +18,7 @@
 #include <csignal>
 
 #include "SYS_Main.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 using namespace std;
 using namespace nlohmann;
@@ -84,6 +88,7 @@ CMCPServer::CMCPServer()
 	debuggerServer.store(NULL, std::memory_order_release);
 	bridgeClient = NULL;
 	isBridgeMode = false;
+	debuggerServerPublished = false;
 }
 
 CMCPServer::~CMCPServer()
@@ -108,6 +113,7 @@ void CMCPServer::Stop()
 void CMCPServer::SetDebuggerServer(CDebuggerServer *server)
 {
 	debuggerServer.store(server, std::memory_order_release);
+	debuggerServerPublished = (server != NULL);
 }
 
 CDebuggerServer *CMCPServer::GetReadyDebuggerServer()
@@ -471,6 +477,7 @@ json CMCPServer::HandleToolsList()
 			// Only show bridge-local tools (retro_transport_diagnostics, retro_reconnect, retro_list_platforms)
 			if (tool.name != "retro_transport_diagnostics" &&
 				tool.name != "retro_reconnect" &&
+				tool.name != "retro_shutdown" &&
 				tool.name != "retro_list_platforms")
 				continue;
 		}
@@ -499,7 +506,15 @@ json CMCPServer::HandleToolsCall(const json &params)
 {
 	EnsureToolsRegistered();
 
-	if (!isBridgeMode && !GetReadyDebuggerServer())
+	string toolName = params.value("name", "");
+
+	// The readiness gate (PR #130, carried): without a ready debugger server
+	// nothing may dispatch into it. The shutdown tool is deliberately
+	// exempt -- it is the session-ender, must reach the desktop (or the
+	// bridge fallback path) even when no ready server exists, and its own
+	// handler never touches the gated pointer.
+	if (!isBridgeMode && debuggerServerPublished && !GetReadyDebuggerServer()
+		&& toolName != "retro_shutdown")
 	{
 		json result;
 		json content = json::array();
@@ -512,7 +527,6 @@ json CMCPServer::HandleToolsCall(const json &params)
 		return result;
 	}
 
-	string toolName = params.value("name", "");
 	json toolArgs = params.value("arguments", json::object());
 
 	// Snapshot tools under lock to avoid data race with bridge callback thread
@@ -657,9 +671,85 @@ void CMCPServer::RegisterPrompt(const MCPPromptDescriptor &prompt)
 	prompts.push_back(prompt);
 }
 
+// Consume the buffer returned by CDebuggerServer::RunEndpointFunction and fail
+// loudly when the endpoint did not succeed.
+//
+// Endpoint results are the JSON envelope built by PrepareResult:
+//     {"status": <http code>, "token": ..., "result": {...}}
+// while the bridge client answers with a flat
+//     {"status": <http code>, "error": ..., "message": ...}
+// when no desktop instance is attached.
+//
+// Command tools used to throw this buffer away and report a hardcoded success
+// ("loaded", "paused", ...), so a load of a path that does not exist from the
+// Retro Debugger process' point of view -- a Linux-style path handed to a
+// Windows build, say -- answered {"status":"loaded"} while the drive reported
+// error 21. Throwing here turns the endpoint failure into an MCP isError
+// response instead.
+//
+// Takes ownership of the buffer and returns the envelope's "result" object.
+// Only for endpoints without binary output: a binary payload follows the JSON
+// after a 0 byte and would not parse.
+static json ConsumeEndpointResult(vector<char> *result, const char *toolName)
+{
+	string action = toolName;
+
+	if (!result || result->empty())
+	{
+		delete result;
+		throw runtime_error(action + " failed: endpoint returned no data");
+	}
+
+	string raw(result->data(), result->size());
+	delete result;
+
+	json parsed;
+	try
+	{
+		parsed = json::parse(raw);
+	}
+	catch (const exception &e)
+	{
+		throw runtime_error(action + " failed: malformed endpoint response: " + e.what());
+	}
+
+	int status = parsed.value("status", 0);
+	if (status != HTTP_OK)
+	{
+		// Endpoint errors live under "result", bridge transport errors at the top level
+		string message;
+		if (parsed.contains("result") && parsed["result"].is_object())
+			message = parsed["result"].value("error", string());
+		if (message.empty())
+		{
+			string code = parsed.value("error", string());
+			string detail = parsed.value("message", string());
+			if (!code.empty() && !detail.empty())
+				message = code + ": " + detail;
+			else
+				message = code.empty() ? detail : code;
+		}
+		if (message.empty())
+			message = "endpoint returned status " + to_string(status);
+
+		throw runtime_error(action + " failed: " + message);
+	}
+
+	return parsed.value("result", json::object());
+}
+
 // Register all debugger endpoints as MCP tools
 void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 {
+	// In bridge mode retro_shutdown is registered as a bridge-local tool
+	// instead, so it survives ClearDebuggerTools() and stays callable while
+	// the desktop app is gone -- which is exactly when an orphaned bridge
+	// needs shutting down.
+	if (!isBridgeMode)
+	{
+		RegisterShutdownTool(server);
+	}
+
 	// Platform listing
 	{
 		MCPToolDescriptor tool;
@@ -731,7 +821,11 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_cpu_jump";
-		tool.description = "Force the CPU program counter to jump to an address";
+		tool.description = "Force the CPU program counter to jump to an address. "
+						   "Returns status \"jumped\" with applied=true once the new PC has been "
+						   "committed to the CPU, so a following step executes at the target. "
+						   "Returns status \"queued\" with applied=false if the change could not be "
+						   "committed (emulation thread not running, or backend unsupported).";
 		tool.inputSchema = {
 			{"type", "object"},
 			{"properties", {
@@ -745,9 +839,53 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string platform = params.value("platform", "c64");
 			json ep;
 			ep["address"] = params.at("address");
-			vector<char> *result = server->RunEndpointFunction(platform + "/cpu/makejmp", "", ep, nullptr, 0);
-			delete result;
-			return {{"status", "jumped"}, {"address", params.at("address")}};
+			json res = ConsumeEndpointResult(server->RunEndpointFunction(platform + "/cpu/makejmp", "", ep, nullptr, 0), "retro_cpu_jump");
+			bool applied = res.value("applied", false);
+			if (!applied)
+			{
+				return {{"status", "queued"}, {"requestedPc", params.at("address")}, {"applied", false}};
+			}
+			return {{"status", "jumped"}, {"address", params.at("address")}, {"applied", true}};
+		};
+		RegisterTool(tool);
+	}
+
+	// Existing frame-navigation contract stays separate from precise seeking.
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_timeline";
+		tool.description = "C64-only existing timeline status or native frame-navigation request. "
+			"Status is read-only. Frame requires an already paused emulator and retained history; "
+			"Omit waitMs for legacy queued acceptance, or wait 0 through 5000 ms for this request's "
+			"stable paused observation. A pending timeout does not cancel navigation. "
+			"Status with requestId observes the single retained request. May resume replay before pausing; "
+			"no exact instruction/cycle seek or automatic recording.";
+		tool.inputSchema = {
+			{"type", "object"}, {"additionalProperties", false},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"action", {{"type", "string"}, {"enum", json::array({"status", "frame"})}}},
+				{"frame", {{"type", "integer"}, {"minimum", 0}, {"maximum", INT_MAX}}},
+				{"waitMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", TimelineNavigation::MaxWaitMs}}},
+				{"requestId", {{"type", "integer"}, {"minimum", 1}, {"maximum", UINT64_MAX}}}
+			}}, {"required", json::array({"platform", "action"})},
+			{"oneOf", json::array({
+				{{"properties", {{"action", {{"enum", json::array({"status"})}}}}},
+				 {"not", {{"anyOf", json::array({{{"required", json::array({"frame"})}}, {{"required", json::array({"waitMs"})}}})}}}},
+				{{"properties", {{"action", {{"enum", json::array({"frame"})}}}}}, {"required", json::array({"frame"})},
+				 {"not", {{"required", json::array({"requestId"})}}}}
+			})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			TimelineNavigation::Arguments args;
+			if (!TimelineNavigation::ParseTool(params, args))
+				throw runtime_error("retro_timeline requires c64, action=status with optional positive requestId, or action=frame with integer frame in [0, INT_MAX] and optional waitMs in [0, 5000]; no extra fields");
+			json endpointParams = params;
+			endpointParams.erase("platform");
+			endpointParams.erase("action");
+			return ConsumeEndpointResult(server->RunEndpointFunction(args.statusOnly ? "c64/timeline/status" : "c64/timeline/frame",
+				"", endpointParams, nullptr, 0), "retro_timeline");
 		};
 		RegisterTool(tool);
 	}
@@ -778,26 +916,38 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_memory_read";
-		tool.description = "Read a block of memory from emulator (with I/O mapping)";
+		tool.description = "Read CPU-visible memory (default), or physical RAM on C64; not an atomic snapshot";
 		tool.inputSchema = {
 			{"type", "object"},
 			{"properties", {
 				{"platform", {{"type", "string"}, {"description", "Platform name"}}},
 				{"address", {{"type", "integer"}, {"description", "Start address"}}},
-				{"length", {{"type", "integer"}, {"description", "Number of bytes to read"}}}
+				{"length", {{"type", "integer"}, {"description", "Number of bytes to read"}}},
+				{"memorySpace", {{"type", "string"}, {"enum", json::array({"cpu", "ram"})},
+					{"default", "cpu"}, {"description", "CPU-visible memory, or C64-only physical RAM"}}}
 			}},
 			{"required", json::array({"platform", "address", "length"})}
 		};
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			string fn = platform + "/cpu/memory/readBlock";
-			// Accept both "length" and "size" for robustness
-			int size = params.contains("length") ? params.at("length").get<int>()
-					 : params.contains("size")   ? params.at("size").get<int>()
-					 : 1;
+			string memorySpace = params.value("memorySpace", "cpu");
+			if (memorySpace != "cpu" && memorySpace != "ram")
+				throw runtime_error("Unsupported memorySpace: " + memorySpace);
+			if (memorySpace == "ram" && platform != "c64")
+				throw runtime_error("Physical RAM reads are supported only on c64");
+			string fn = platform + (memorySpace == "ram" ? "/ram/readBlock" : "/cpu/memory/readBlock");
+			// Retain length precedence, size alias, and one-byte default.
+			const json defaultSize = 1;
+			const json &sizeJson = params.contains("length") ? params.at("length")
+								 : params.contains("size") ? params.at("size") : defaultSize;
+			int address, size;
+			// All currently exposed CPU-memory adapters have a 64-KiB address space.
+			// Native handlers also validate against the selected adapter's actual length.
+			if (!DebuggerProtocol::ValidateMemoryReadRange(params.at("address"), sizeJson, 0x10000, address, size))
+				throw runtime_error("Invalid memory read range: expected nonnegative integers within 64 KiB");
 			json endpointParams;
-			endpointParams["address"] = params.at("address");
+			endpointParams["address"] = address;
 			endpointParams["size"] = size;
 			vector<char> *result = server->RunEndpointFunction(fn, "", endpointParams, nullptr, 0);
 			if (!result || result->empty())
@@ -822,6 +972,62 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 				return parsed;
 			}
 			return json::parse(raw);
+		};
+		RegisterTool(tool);
+	}
+
+	// Last recorded CPU-address reader and writer (does not read emulated memory)
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_memory_last_access";
+		tool.description = "Read the last recorded CPU-address reader and writer: PC, instruction cycle, frame and optional raster coordinates. Read-only; no GUI navigation or rewind. Records describe CPU addresses, not physical banks or full access history.";
+		tool.inputSchema = {
+			{"type", "object"},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64", "atari800", "nes"})}, {"description", "Emulator platform"}}},
+				{"address", {{"type", "integer"}, {"minimum", 0}, {"maximum", 65535}, {"description", "16-bit CPU address"}}}
+			}},
+			{"required", json::array({"platform", "address"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			if (!params.contains("platform") || !params.at("platform").is_string())
+				throw runtime_error("platform must be c64, atari800 or nes");
+			string platform = params.at("platform").get<string>();
+			if (platform != "c64" && platform != "atari800" && platform != "nes")
+				throw runtime_error("platform must be c64, atari800 or nes");
+			if (!params.contains("address") || !params.at("address").is_number_integer()
+				|| params.at("address") < 0 || params.at("address") > 0xFFFF)
+				throw runtime_error("address must be an integer from 0 to 65535");
+			json endpointParams = {{"address", params.at("address")}};
+			return ConsumeEndpointResult(server->RunEndpointFunction(platform + "/cpu/memory/lastAccess",
+				"", endpointParams, nullptr, 0), "retro_memory_last_access");
+		};
+		RegisterTool(tool);
+	}
+
+	// Native C64 only; an observation can explicitly refuse qualification.
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_drive_dos_status";
+		tool.description = "Non-consuming native C64 buffered DOS-status observation for device 8-11. Check available/outcome: complete, unsupported, transient, unavailable, busy, or timeout. No fresh IEC query, media-health proof, reset, or resume. True drive requires qualified stock 1541/1541-II firmware; never falls back to virtual status.";
+		tool.inputSchema = {
+			{"type", "object"},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"device", {{"type", "integer"}, {"minimum", 8}, {"maximum", 11}}}
+			}},
+			{"required", json::array({"platform", "device"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			if (!params.contains("platform") || params["platform"] != "c64")
+				throw runtime_error("DOS status supports native c64 only");
+			if (!params.contains("device") || !params["device"].is_number_integer()
+				|| params["device"] < 8 || params["device"] > 11)
+				throw runtime_error("device must be an integer from 8 to 11");
+			return ConsumeEndpointResult(server->RunEndpointFunction("c64/drive/dosStatus", "",
+				{{"device", params["device"]}}, nullptr, 0), "retro_drive_dos_status");
 		};
 		RegisterTool(tool);
 	}
@@ -880,9 +1086,85 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		{
 			string platform = params.value("platform", "c64");
 			string fn = platform + "/pause";
-			vector<char> *result = server->RunEndpointFunction(fn, "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", json(), nullptr, 0), "retro_pause");
 			return {{"status", "paused"}};
+		};
+		RegisterTool(tool);
+	}
+
+	// A pause observation is not a lifecycle lease or a drive-only suspension.
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_drive1541_pause";
+		tool.description = "C64 drive8: request whole-emulator pause without stepping, then observe mode and parked state. "
+			"timeoutMs bounds observation waiting, not forced suspension. Busy/unavailable/timeout are not success. "
+			"No exclusive control against GUI, reset, shutdown, or other APIs; inspect outcome and parked before further work.";
+		tool.inputSchema = {
+			{"type", "object"}, {"additionalProperties", false},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"device", {{"type", "integer"}, {"enum", json::array({8})}, {"default", 8}}},
+				{"timeoutMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}, {"default", 1000}}}
+			}}, {"required", json::array({"platform"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			int timeoutMs;
+			if (!Drive1541Control::ParsePause(params, true, timeoutMs))
+				throw runtime_error("retro_drive1541_pause requires platform=c64, device=8, timeoutMs integer0..5000; no extra fields");
+			return ConsumeEndpointResult(server->RunEndpointFunction("c64/drive1541/pause", "",
+				{{"device", 8}, {"timeoutMs", timeoutMs}}, nullptr, 0), "retro_drive1541_pause");
+		};
+		RegisterTool(tool);
+	}
+
+	// Run-until reports only this request's target evidence, never global stop provenance.
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_drive1541_run_until";
+		tool.description = "C64 drive8: from an observed paused/parked emulator, resume toward a PC using a request-owned target. "
+			"Does not change user or temporary breakpoints. Check outcome, ownedTargetHit, and parked separately. "
+			"Timeout disarms the target and requests pause, but does not guarantee suspension. No exclusive GUI/reset/shutdown control.";
+		tool.inputSchema = {
+			{"type", "object"}, {"additionalProperties", false},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"device", {{"type", "integer"}, {"enum", json::array({8})}, {"default", 8}}},
+				{"address", {{"type", "integer"}, {"minimum", 0}, {"maximum", 65535}}},
+				{"timeoutMs", {{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}, {"default", 1000}}}
+			}}, {"required", json::array({"platform", "address"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			int address, timeoutMs;
+			if (!Drive1541Control::ParseRunUntil(params, true, address, timeoutMs))
+				throw runtime_error("retro_drive1541_run_until requires platform=c64, device=8, address integer0..65535, timeoutMs integer1..5000; no extra fields");
+			return ConsumeEndpointResult(server->RunEndpointFunction("c64/drive1541/run-until", "",
+				{{"device", 8}, {"address", address}, {"timeoutMs", timeoutMs}}, nullptr, 0), "retro_drive1541_run_until");
+		};
+		RegisterTool(tool);
+	}
+
+	// One best-effort query, with no implicit execution control or global stop claim.
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_drive1541_state";
+		tool.description = "C64 drive8: sample actual registers/PC, complete flags, cycles, model, RAM adapter length, "
+			"head position, and observed mode/parked state. No pause, step, resume, or breakpoint changes. "
+			"Best effort, not a coherent snapshot or lifecycle lease; unavailable values are null, not zero.";
+		tool.inputSchema = {
+			{"type", "object"}, {"additionalProperties", false},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"device", {{"type", "integer"}, {"enum", json::array({8})}, {"default", 8}}}
+			}}, {"required", json::array({"platform"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			if (!Drive1541Control::ParseState(params, true))
+				throw runtime_error("retro_drive1541_state requires platform=c64, device=8; no extra fields");
+			return ConsumeEndpointResult(server->RunEndpointFunction("c64/drive1541/state", "", {{"device", 8}}, nullptr, 0),
+				"retro_drive1541_state");
 		};
 		RegisterTool(tool);
 	}
@@ -903,8 +1185,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		{
 			string platform = params.value("platform", "c64");
 			string fn = platform + "/continue";
-			vector<char> *result = server->RunEndpointFunction(fn, "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", json(), nullptr, 0), "retro_continue");
 			return {{"status", "running"}};
 		};
 		RegisterTool(tool);
@@ -928,8 +1209,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string platform = params.value("platform", "c64");
 			bool hard = params.value("hard", true);
 			string fn = platform + (hard ? "/reset/hard" : "/reset/soft");
-			vector<char> *result = server->RunEndpointFunction(fn, "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", json(), nullptr, 0), "retro_reset");
 			return {{"status", "reset"}, {"hard", hard}};
 		};
 		RegisterTool(tool);
@@ -953,8 +1233,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string platform = params.value("platform", "c64");
 			json ep;
 			ep["warp"] = params.at("enabled").get<bool>();
-			vector<char> *result = server->RunEndpointFunction(platform + "/warp/set", "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(platform + "/warp/set", "", ep, nullptr, 0), "retro_warp");
 			return {{"status", "ok"}, {"warp", params.at("enabled")}};
 		};
 		RegisterTool(tool);
@@ -973,9 +1252,86 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			vector<char> *result = server->RunEndpointFunction(platform + "/detachEverything", "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(platform + "/detachEverything", "", json(), nullptr, 0), "retro_media_detach");
 			return {{"status", "detached"}};
+		};
+		RegisterTool(tool);
+	}
+
+	// Detach disk image only (no reset)
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_disk_detach";
+		tool.description = "Detach the disk image from one drive WITHOUT resetting the machine (the GUI 'Detach Disk Image' action). RAM, registers and execution state are preserved. Use this - not retro_media_detach - when swapping or removing a disk mid-session: retro_media_detach power-cycles the C64.";
+		tool.inputSchema = {
+			{"type", "object"},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"description", "Platform name (c64, atari800)"}}},
+				{"device", {{"type", "integer"}, {"description", "Drive/device number: C64 8-11 (default 8), Atari 1-8 (default 1)"}}}
+			}},
+			{"required", json::array({"platform"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			string platform = params.value("platform", "c64");
+			json ep;
+			if (params.contains("device"))
+			{
+				ep["device"] = params.at("device");
+			}
+			return ConsumeEndpointResult(server->RunEndpointFunction(platform + "/detachDiskImage", "", ep, nullptr, 0), "retro_disk_detach");
+		};
+		RegisterTool(tool);
+	}
+
+	// Attach disk image only (no reset, no auto-load/run)
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_disk_attach";
+		tool.description = "Attach a known-valid disk image to C64 device 8 WITHOUT resetting or loading/running its first program. The path is resolved by the RetroDebugger host process. Warning: attempting to replace a mounted disk with an existing invalid image may leave VICE's drive state inconsistent; do not rely on failed replacement being harmless.";
+		tool.inputSchema = {
+			{"type", "object"},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"description", "Platform name; currently c64"}}},
+				{"path", {{"type", "string"}, {"description", "Disk-image path as seen by the RetroDebugger host process"}}},
+				{"device", {{"type", "integer"}, {"description", "Drive/device number; current C64 implementation supports 8 (default 8)"}}}
+			}},
+			{"required", json::array({"platform", "path"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			string platform = params.value("platform", "c64");
+			json ep;
+			ep["path"] = params.at("path");
+			if (params.contains("device"))
+			{
+				ep["device"] = params.at("device");
+			}
+			return ConsumeEndpointResult(server->RunEndpointFunction(platform + "/attachDiskImage", "", ep, nullptr, 0), "retro_disk_attach");
+		};
+		RegisterTool(tool);
+	}
+
+	// Headless mounted-image directory (native C64 only).
+	{
+		MCPToolDescriptor tool;
+		tool.name = "retro_disk_directory";
+		tool.description = "Inspect the mounted D64/G64 standard DOS directory on native C64, without GUI, flush, or run/pause changes. Returns owned names/raw PETSCII, types, block counts, and BAM free blocks. Busy/unavailable/timeout and incomplete/unsupported directories are explicit outcomes; availability at every paused breakpoint is not guaranteed.";
+		tool.inputSchema = {
+			{"type", "object"},
+			{"properties", {
+				{"platform", {{"type", "string"}, {"enum", json::array({"c64"})}}},
+				{"device", {{"type", "integer"}, {"minimum", 8}, {"maximum", 11}, {"default", 8}}}
+			}},
+			{"required", json::array({"platform"})}
+		};
+		tool.handler = [server](const json &params) -> json
+		{
+			int device;
+			if (!params.contains("platform") || !ParseDiskDirectoryDevice(params, device))
+				throw std::runtime_error("retro_disk_directory requires platform c64 and integer device 8-11");
+			return ConsumeEndpointResult(server->RunEndpointFunction("c64/disk/directory", "",
+				{{"device", device}}, nullptr, 0), "retro_disk_directory");
 		};
 		RegisterTool(tool);
 	}
@@ -1051,8 +1407,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string fn = platform + "/cpu/breakpoint/add";
 			json ep;
 			ep["addr"] = params.at("address");
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_breakpoint_add");
 			return {{"status", "breakpoint_added"}, {"address", params.at("address")}};
 		};
 		RegisterTool(tool);
@@ -1077,8 +1432,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string fn = platform + "/cpu/breakpoint/remove";
 			json ep;
 			ep["addr"] = params.at("address");
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_breakpoint_remove");
 			return {{"status", "breakpoint_removed"}, {"address", params.at("address")}};
 		};
 		RegisterTool(tool);
@@ -1142,8 +1496,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string fn = platform + "/cpu/memory/breakpoint/remove";
 			json ep;
 			ep["addr"] = params.at("address");
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_memory_breakpoint_remove");
 			return {{"status", "memory_breakpoint_removed"}, {"address", params.at("address")}};
 		};
 		RegisterTool(tool);
@@ -1235,8 +1588,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		{
 			string platform = params.value("platform", "c64");
 			string fn = platform + "/step/instruction";
-			vector<char> *result = server->RunEndpointFunction(fn, "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", json(), nullptr, 0), "retro_step_instruction");
 			return {{"status", "stepped"}};
 		};
 		RegisterTool(tool);
@@ -1255,8 +1607,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			vector<char> *result = server->RunEndpointFunction(platform + "/step/cycle", "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(platform + "/step/cycle", "", json(), nullptr, 0), "retro_step_cycle");
 			return {{"status", "stepped_cycle"}};
 		};
 		RegisterTool(tool);
@@ -1275,8 +1626,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			vector<char> *result = server->RunEndpointFunction(platform + "/step/subroutine", "", json(), nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(platform + "/step/subroutine", "", json(), nullptr, 0), "retro_step_subroutine");
 			return {{"status", "stepped_subroutine"}};
 		};
 		RegisterTool(tool);
@@ -1286,7 +1636,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_load";
-		tool.description = "Load a program file (PRG, XEX, NES ROM, etc.)";
+		tool.description = "Load a program file (PRG, XEX, NES ROM, D64, CRT, etc.). The path is opened by the Retro Debugger process, so it must be valid on the machine running the debugger (on Windows that means a local path such as C:\\data\\game.d64), not on the MCP client's filesystem. Returns an error if the file does not exist there.";
 		tool.inputSchema = {
 			{"type", "object"},
 			{"properties", {
@@ -1298,8 +1648,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		{
 			json ep;
 			ep["path"] = params.at("path");
-			vector<char> *result = server->RunEndpointFunction("load", "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction("load", "", ep, nullptr, 0), "retro_load");
 			return {{"status", "loaded"}, {"path", params.at("path")}};
 		};
 		RegisterTool(tool);
@@ -1349,8 +1698,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			json ep;
 			ep["address"] = params.at("address");
 			if (params.contains("name")) ep["name"] = params["name"];
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_watch_add");
 			return {{"status", "watch_added"}, {"address", params.at("address")}};
 		};
 		RegisterTool(tool);
@@ -1375,8 +1723,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string fn = platform + "/watch/remove";
 			json ep;
 			ep["address"] = params.at("address");
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_watch_remove");
 			return {{"status", "watch_removed"}, {"address", params.at("address")}};
 		};
 		RegisterTool(tool);
@@ -1422,8 +1769,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			string platform = params.value("platform", "c64");
 			json ep;
 			ep["segment"] = params.at("segment").get<string>();
-			vector<char> *result = server->RunEndpointFunction(platform + "/segment/write", "", ep, nullptr, 0);
-			delete result;
+			ConsumeEndpointResult(server->RunEndpointFunction(platform + "/segment/write", "", ep, nullptr, 0), "retro_segment_write");
 			return {{"status", "ok"}, {"segment", params.at("segment")}};
 		};
 		RegisterTool(tool);
@@ -2479,7 +2825,8 @@ void CMCPServer::ClearDebuggerTools()
 	for (const auto &tool : tools)
 	{
 		if (tool.name == "retro_transport_diagnostics" ||
-			tool.name == "retro_reconnect")
+			tool.name == "retro_reconnect" ||
+			tool.name == "retro_shutdown")
 		{
 			bridgeLocalTools.push_back(tool);
 		}
@@ -2487,8 +2834,124 @@ void CMCPServer::ClearDebuggerTools()
 	tools = bridgeLocalTools;
 }
 
+void CMCPServer::RegisterShutdownTool(CDebuggerServer *server)
+{
+	MCPToolDescriptor tool;
+	tool.name = "retro_shutdown";
+	tool.description =
+		"Shut down RetroDebugger. Quits through the normal File > Quit path, so settings, "
+		"window layouts, symbols and plugin state are saved. This ends the session: no further "
+		"tool call will succeed afterwards. Only call it when the user asked to close RetroDebugger.";
+	tool.inputSchema = {
+		{"type", "object"},
+		{"properties", {
+			{"force", {{"type", "boolean"}, {"description", "Use a shorter watchdog deadline (1500ms instead of 8000ms). Still runs the full graceful path and still saves state. Default false."}}},
+			{"timeoutMs", {{"type", "integer"}, {"description", "Watchdog deadline in ms before the process is forced to exit. Overrides the deadline implied by force."}}},
+			{"exitBridge", {{"type", "boolean"}, {"description", "In bridge mode (--mcp-live), also exit this local bridge process after the desktop app quits, leaving nothing behind. Default true. Ignored outside bridge mode."}}},
+			{"reason", {{"type", "string"}, {"description", "Free-form reason, recorded in the RetroDebugger log"}}}
+		}}
+	};
+	tool.handler = [this, server](const json &params) -> json
+	{
+		C64DShutdownRequest request = C64DParseShutdownParams(params, "mcp:retro_shutdown");
+
+		bool exitBridge = true;
+		if (params.contains("exitBridge") && params["exitBridge"].is_boolean())
+			exitBridge = params["exitBridge"].get<bool>();
+
+		json endpointParams;
+		endpointParams["force"] = request.force;
+		endpointParams["timeoutMs"] = request.timeoutMs;
+		endpointParams["graceMs"] = request.graceMs;
+		endpointParams["reason"] = request.reason;
+
+		// Ask the application that owns the emulator to quit. Outside bridge
+		// mode that is this very process; in bridge mode the call travels over
+		// the websocket to the desktop instance.
+		//
+		// In bridge mode resolve the client at call time rather than trusting
+		// the pointer captured at registration: SetBridgeMode() can swap in a
+		// new CMCPBridgeClient on reconnect, and this tool outlives that swap
+		// because it survives ClearDebuggerTools(). The other bridge-local
+		// tools read this->bridgeClient for the same reason.
+		CDebuggerServer *target = isBridgeMode ? (CDebuggerServer *)bridgeClient : server;
+
+		json remote;
+		bool remoteReachable = false;
+		if (target != NULL)
+		{
+			vector<char> *raw = target->RunEndpointFunction("server/shutdown", "", endpointParams, NULL, 0);
+			if (raw != NULL && !raw->empty())
+			{
+				string rawStr(raw->data(), raw->size());
+				// Strip any binary payload separator before parsing.
+				size_t nullPos = rawStr.find('\0');
+				if (nullPos != string::npos)
+					rawStr = rawStr.substr(0, nullPos);
+				try
+				{
+					remote = json::parse(rawStr);
+					remoteReachable = (remote.value("status", 0) == HTTP_OK);
+				}
+				catch (const exception &e)
+				{
+					remote = {{"error", "malformed_response"}, {"details", e.what()}};
+				}
+			}
+			delete raw;
+		}
+
+		json result;
+		result["status"] = "shutting_down";
+		// A second request against an app that is already quitting is still a
+		// success -- it asked for the app to stop and the app is stopping --
+		// but say so rather than implying this call is what started it.
+		if (remoteReachable && remote.contains("result")
+			&& remote["result"].value("status", string()) == "already_shutting_down")
+		{
+			result["status"] = "already_shutting_down";
+		}
+		result["force"] = request.force;
+		result["timeoutMs"] = request.timeoutMs;
+		result["target"] = isBridgeMode ? "desktop" : "application";
+		result["remoteReachable"] = remoteReachable;
+		if (!remote.is_null())
+			result["remote"] = remote;
+
+		bool bridgeExiting = false;
+		if (isBridgeMode && exitBridge)
+		{
+			// Take the bridge down too, so one call leaves no process behind.
+			// Deferred like everything else here, so this tool's JSON-RPC
+			// response still gets written to stdout before we exit under it.
+			// Note this runs even when the desktop was unreachable -- cleaning
+			// up an orphaned bridge is precisely that case.
+			C64DShutdownRequest bridgeRequest;
+			bridgeRequest.force = request.force;
+			bridgeRequest.reason = "bridge:retro_shutdown";
+			bridgeExiting = C64DRequestShutdown(bridgeRequest);
+			if (!bridgeExiting)
+			{
+				// Already scheduled by an earlier call; it is still exiting.
+				bridgeExiting = C64DIsShutdownPending();
+			}
+		}
+		result["bridgeExiting"] = bridgeExiting;
+
+		if (isBridgeMode && !remoteReachable)
+		{
+			result["status"] = bridgeExiting ? "desktop_unavailable_bridge_exiting" : "desktop_unavailable";
+		}
+
+		return result;
+	};
+	RegisterTool(tool);
+}
+
 void CMCPServer::RegisterBridgeLocalTools()
 {
+	RegisterShutdownTool(bridgeClient);
+
 	// Transport diagnostics — always available
 	{
 		MCPToolDescriptor tool;

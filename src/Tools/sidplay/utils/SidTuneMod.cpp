@@ -20,11 +20,12 @@
 #include "SidTuneMod.h"
 // SIDPlay MD5 wrapper from MTEngineSDL (../MTEngineSDL/src/Engine/Libs/md5/MD5.h).
 // On Linux/macOS the md5 directory is itself an include root, so the bare
-// "MD5.h" form resolves there (see claude/architecture/sidplay-tools.md).
-// On Windows the filesystem is case-insensitive and the VICE 3.10 stub
-// src/Emulators/vice/root/md5.h sits earlier in the search order, so "MD5.h"
-// would wrongly match that empty stub. Engine/Libs is also an include root on
-// Windows, so qualify via "md5/MD5.h" there to reach the real header.
+// "MD5.h" form resolves there. On Windows the filesystem is case-insensitive
+// and the VICE 3.10 stub src/Emulators/vice/root/md5.h sits earlier in the
+// search order, so "MD5.h" would wrongly match that empty stub. Engine/Libs is
+// also an include root on Windows, so qualify via "md5/MD5.h" there (the
+// 1.0.1 tree culling dropped this block; the Windows build died at the first
+// MD5 use until it came back).
 #ifdef _WIN32
 #include "md5/MD5.h"
 #else

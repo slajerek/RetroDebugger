@@ -21,6 +21,9 @@ extern "C" {
 #include "c64.h"
 #include "sid.h"
 #include "sid-resources.h"
+#ifdef HAVE_USBSID
+#include "usbsid.h"
+#endif
 #include "drive.h"
 #include "datasette.h"
 #include "c64mem.h"
@@ -28,6 +31,9 @@ extern "C" {
 #include "driverom.h"
 #include "ui.h"
 #include "resources.h"
+#include "cartridge.h"
+#include "joyport.h"
+#include "lightpen.h"
 #include "ViceWrapper.h"
 }
 
@@ -104,7 +110,16 @@ CDebugInterfaceVice::CDebugInterfaceVice(CViewC64 *viewC64, uint8 *c64memory, bo
 	CreateScreenData();
 
 	audioChannel = NULL;
+	breakOnUnexecutedDrive1541Code.store(false, std::memory_order_relaxed);
 	processPausedVSync.store(true, std::memory_order_release);
+	pointerDeviceType.store(C64_POINTER_NONE, std::memory_order_release);
+	pointerInputActive.store(true, std::memory_order_release);
+	lightPenInputSequence.store(0, std::memory_order_release);
+	lightPenX.store(-1, std::memory_order_release);
+	lightPenY.store(-1, std::memory_order_release);
+	lightPenOnScreen.store(false, std::memory_order_release);
+	lightPenLeftPressed.store(false, std::memory_order_release);
+	lightPenRightPressed.store(false, std::memory_order_release);
 	snapshotsManager = new CSnapshotsManager(this);
 
 	for (int sidNum = 0; sidNum < C64_MAX_NUM_SIDS; sidNum++)
@@ -384,6 +399,7 @@ void CDebugInterfaceVice::RunEmulationThread()
 	}
 	
 	// update sid type
+	SetUSBSIDSettingsAsync();
 	SetSidTypeAsync(c64SettingsSIDEngineModel);
 	
 //	audioChannel->Start();
@@ -453,6 +469,7 @@ extern "C" {
 void CDebugInterfaceVice::DoVSync()
 {
 //	LOGD("CDebugInterfaceVice::DoVSync: store sid history for sid tracker view");
+	ApplyLightPenInput();
 	UpdateSidDataHistory();
 	CDebugInterfaceC64::DoVSync();
 }
@@ -534,6 +551,15 @@ extern "C" {
 void CDebugInterfaceVice::Shutdown()
 {
 	LOGD("CDebugInterfaceVice::Shutdown");
+
+	pointerInputActive.store(false, std::memory_order_release);
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(-1, std::memory_order_relaxed);
+	lightPenY.store(-1, std::memory_order_relaxed);
+	lightPenOnScreen.store(false, std::memory_order_relaxed);
+	lightPenLeftPressed.store(false, std::memory_order_relaxed);
+	lightPenRightPressed.store(false, std::memory_order_relaxed);
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
 	
 	this->LockMutex();
 	drive_gcr_data_writeback_all();
@@ -1142,6 +1168,7 @@ void CDebugInterfaceVice::ClearDebugMarkers()
 
 void CDebugInterfaceVice::ResetSoft()
 {
+	snapshotsManager->InvalidateFrameNavigation("reset");
 	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
 	{
 		CDebugInterfaceViceTaskReset *task = new CDebugInterfaceViceTaskReset(this, false);
@@ -1179,6 +1206,7 @@ void CDebugInterfaceVice::ResetSoftSynced()
 
 void CDebugInterfaceVice::ResetHard()
 {
+	snapshotsManager->InvalidateFrameNavigation("reset");
 	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
 	{
 		CDebugInterfaceViceTaskReset *task = new CDebugInterfaceViceTaskReset(this, true);
@@ -1438,47 +1466,28 @@ void c64d_mouse_set_position(int x, int y);
 
 void CDebugInterfaceVice::EmulatedMouseUpdateSettings()
 {
-	// reset mouse
-	set_mouse_enabled(0, NULL);
-	
-	// set mouse enabled as per settings
-	if (c64SettingsEmulatedMouseC64Enabled)
-	{
-		if (set_mouse_enabled((c64SettingsEmulatedMouseC64Enabled ? 1:0), NULL) < 0)
-		{
-			return;
-		}
-		c64d_mouse_set_type(c64SettingsEmulatedMouseC64Type);
-		
-		// set ports
-		joyport_set_device(0, JOYPORT_ID_JOYSTICK);
-		joyport_set_device(1, JOYPORT_ID_JOYSTICK);
-
-		if (c64SettingsEmulatedMouseC64Enabled)
-		{
-			int joyportId = c64d_mouse_type_to_joyportid(c64SettingsEmulatedMouseC64Type);
-			joyport_set_device(c64SettingsEmulatedMouseC64Port, joyportId);
-		}
-	}
+	EmulatedPointerSetDevice(c64SettingsC64PointerDevice);
 }
 
 bool CDebugInterfaceVice::EmulatedMouseEnable(bool enable)
 {
 	c64SettingsEmulatedMouseC64Enabled = enable;
-	EmulatedMouseUpdateSettings();
+	if (enable)
+		EmulatedPointerSetDevice(C64_POINTER_MOUSE_1351 + c64SettingsEmulatedMouseC64Type);
+	else
+		EmulatedPointerSetDevice(C64_POINTER_NONE);
 	return true;
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetType(int mouseType)
 {
 	c64SettingsEmulatedMouseC64Type = mouseType;
-	EmulatedMouseUpdateSettings();
+	EmulatedPointerSetDevice(C64_POINTER_MOUSE_1351 + mouseType);
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetPort(int port)
 {
-	c64SettingsEmulatedMouseC64Port = port;
-	EmulatedMouseUpdateSettings();
+	EmulatedPointerSetPort(port);
 }
 
 void CDebugInterfaceVice::EmulatedMouseSetPosition(int newX, int newY)
@@ -1499,6 +1508,163 @@ void CDebugInterfaceVice::EmulatedMouseButtonMiddle(bool isPressed)
 void CDebugInterfaceVice::EmulatedMouseButtonRight(bool isPressed)
 {
 	mousedrv_button_right(isPressed ? 1:0);
+}
+
+static int C64PointerDeviceToJoyportId(int deviceType)
+{
+	switch (deviceType)
+	{
+		case C64_POINTER_LIGHTPEN_UP:       return JOYPORT_ID_LIGHTPEN_U;
+		case C64_POINTER_LIGHTPEN_LEFT:     return JOYPORT_ID_LIGHTPEN_L;
+		case C64_POINTER_LIGHTPEN_DATEL:    return JOYPORT_ID_LIGHTPEN_DATEL;
+		case C64_POINTER_LIGHTGUN_MAGNUM:   return JOYPORT_ID_LIGHTGUN_Y;
+		case C64_POINTER_LIGHTGUN_STACK:    return JOYPORT_ID_LIGHTGUN_L;
+		case C64_POINTER_LIGHTPEN_INKWELL:  return JOYPORT_ID_LIGHTPEN_INKWELL;
+		default:                            return JOYPORT_ID_NONE;
+	}
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetDevice(int deviceType)
+{
+	if (deviceType < C64_POINTER_NONE || deviceType >= C64_POINTER_DEVICE_COUNT)
+		deviceType = C64_POINTER_NONE;
+
+	if (C64PointerDeviceIsLightPen(deviceType))
+		c64SettingsEmulatedMouseC64Port = 0;
+
+	set_mouse_enabled(0, NULL);
+	joyport_set_device(0, JOYPORT_ID_JOYSTICK);
+	joyport_set_device(1, JOYPORT_ID_JOYSTICK);
+
+	c64SettingsC64PointerDevice = deviceType;
+	c64SettingsEmulatedMouseC64Enabled = C64PointerDeviceIsMouse(deviceType);
+	pointerDeviceType.store(deviceType, std::memory_order_release);
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(-1, std::memory_order_relaxed);
+	lightPenY.store(-1, std::memory_order_relaxed);
+	lightPenOnScreen.store(false, std::memory_order_relaxed);
+	lightPenLeftPressed.store(false, std::memory_order_relaxed);
+	lightPenRightPressed.store(false, std::memory_order_relaxed);
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
+
+	if (C64PointerDeviceIsMouse(deviceType))
+	{
+		int mouseType = deviceType - C64_POINTER_MOUSE_1351;
+		c64SettingsEmulatedMouseC64Type = mouseType;
+		if (set_mouse_enabled(1, NULL) == 0)
+		{
+			c64d_mouse_set_type(mouseType);
+			joyport_set_device(c64SettingsEmulatedMouseC64Port,
+							   c64d_mouse_type_to_joyportid(mouseType));
+		}
+	}
+	else if (C64PointerDeviceIsLightPen(deviceType))
+	{
+		joyport_set_device(0, C64PointerDeviceToJoyportId(deviceType));
+	}
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetPort(int port)
+{
+	c64SettingsEmulatedMouseC64Port = C64PointerDeviceIsLightPen(
+		pointerDeviceType.load(std::memory_order_acquire)) ? 0 : (port == 1 ? 1 : 0);
+	EmulatedPointerSetDevice(pointerDeviceType.load(std::memory_order_acquire));
+}
+
+void CDebugInterfaceVice::EmulatedPointerSetPosition(int x, int y, bool onScreen)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+	lightPenX.store(x, std::memory_order_relaxed);
+	lightPenY.store(y, std::memory_order_relaxed);
+	lightPenOnScreen.store(onScreen, std::memory_order_relaxed);
+	if (!onScreen)
+	{
+		lightPenLeftPressed.store(false, std::memory_order_relaxed);
+		lightPenRightPressed.store(false, std::memory_order_relaxed);
+	}
+	lightPenInputSequence.fetch_add(1, std::memory_order_release);
+}
+
+void CDebugInterfaceVice::EmulatedPointerButtonLeft(bool isPressed)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	if (IsEmulatedLightPenEnabled())
+	{
+		lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+		lightPenLeftPressed.store(isPressed, std::memory_order_relaxed);
+		lightPenInputSequence.fetch_add(1, std::memory_order_release);
+	}
+	else
+		EmulatedMouseButtonLeft(isPressed);
+}
+
+void CDebugInterfaceVice::EmulatedPointerButtonRight(bool isPressed)
+{
+	if (!pointerInputActive.load(std::memory_order_acquire))
+		return;
+
+	if (IsEmulatedLightPenEnabled())
+	{
+		lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
+		lightPenRightPressed.store(isPressed, std::memory_order_relaxed);
+		lightPenInputSequence.fetch_add(1, std::memory_order_release);
+	}
+	else
+		EmulatedMouseButtonRight(isPressed);
+}
+
+bool CDebugInterfaceVice::IsEmulatedPointerEnabled()
+{
+	return pointerDeviceType.load(std::memory_order_acquire) != C64_POINTER_NONE;
+}
+
+bool CDebugInterfaceVice::IsEmulatedLightPenEnabled()
+{
+	return C64PointerDeviceIsLightPen(pointerDeviceType.load(std::memory_order_acquire));
+}
+
+void CDebugInterfaceVice::ApplyLightPenInput()
+{
+	if (!pointerInputActive.load(std::memory_order_acquire)
+		|| !IsEmulatedLightPenEnabled())
+		return;
+
+	unsigned int sequenceBefore;
+	unsigned int sequenceAfter;
+	int x;
+	int y;
+	bool onScreen;
+	bool leftPressed;
+	bool rightPressed;
+	for (;;)
+	{
+		sequenceBefore = lightPenInputSequence.load(std::memory_order_acquire);
+		if (sequenceBefore & 1)
+			continue;
+		x = lightPenX.load(std::memory_order_relaxed);
+		y = lightPenY.load(std::memory_order_relaxed);
+		onScreen = lightPenOnScreen.load(std::memory_order_relaxed);
+		leftPressed = lightPenLeftPressed.load(std::memory_order_relaxed);
+		rightPressed = lightPenRightPressed.load(std::memory_order_relaxed);
+		sequenceAfter = lightPenInputSequence.load(std::memory_order_acquire);
+		if (sequenceBefore == sequenceAfter && !(sequenceAfter & 1))
+			break;
+	}
+
+	int buttons = 0;
+	if (onScreen && leftPressed)
+		buttons |= LP_HOST_BUTTON_LEFT;
+	if (onScreen && rightPressed)
+		buttons |= LP_HOST_BUTTON_RIGHT;
+	lightpen_update(0,
+					onScreen ? x : -1,
+					onScreen ? y : -1,
+					buttons);
 }
 
 int CDebugInterfaceVice::GetCpuPC()
@@ -1559,32 +1725,49 @@ void CDebugInterfaceVice::GetDrive1541State(C64StateDrive1541 *state)
 
 void CDebugInterfaceVice::InsertD64(CSlrString *path)
 {
-	int diskId = 0;
-	
+	if (!AttachDiskImage(path))
+		viewC64->ShowMessageError("Inserting disk failed");
+}
+
+bool CDebugInterfaceVice::AttachDiskImage(CSlrString *path)
+{
 	LockIoMutex();
 	char *asciiPath = path->GetStdASCII();
-	
 	SYS_FixFileNameSlashes(asciiPath);
 
-	int rc = file_system_attach_disk(8, 0, asciiPath);
-	
-	if (rc == -1)
-	{
-		viewC64->ShowMessageError("Inserting disk failed");
-	}
-	
+	// VICE returns 0 only when the image was attached. In particular, checking
+	// just whether a disk is present can misreport a failed replacement.
+	// An existing invalid image may still disturb an already-mounted virtual
+	// drive in VICE's failure path; only swap to known-valid media mid-program.
+	bool attached = (file_system_attach_disk(8, 0, asciiPath) == 0);
 	delete [] asciiPath;
 
-	// TODO: add drive ID
-	((CDataAdapterViceDrive1541DiskContents*)dataAdapterDrive1541DiskContents)->DiskAttached();
-	
+	if (attached)
+		((CDataAdapterViceDrive1541DiskContents*)dataAdapterDrive1541DiskContents)->DiskAttached();
+
 	UnlockIoMutex();
+	return attached;
 }
 
 void CDebugInterfaceVice::DetachDriveDisk()
 {
-	file_system_detach_disk(8, 0);
-	((CDataAdapterViceDrive1541DiskContents*)debugInterfaceVice->dataAdapterDrive1541DiskContents)->DiskDetached();
+	DetachDriveDisk(8);
+}
+
+void CDebugInterfaceVice::DetachDriveDisk(int deviceNumber)
+{
+	// NOTE: this does NOT reset the machine, unlike DetachEverything()
+	LockIoMutex();
+
+	file_system_detach_disk(deviceNumber, 0);
+
+	// only unit 8 is mirrored by the disk contents data adapter
+	if (deviceNumber == 8)
+	{
+		((CDataAdapterViceDrive1541DiskContents*)dataAdapterDrive1541DiskContents)->DiskDetached();
+	}
+
+	UnlockIoMutex();
 }
 
 // REU
@@ -1594,6 +1777,195 @@ extern "C" {
 	int set_reu_filename(const char *name, void *param);
 	int reu_bin_save(const char *filename);
 };
+
+//
+// IDE64. When the emulation thread is executing, none of these may be done
+// from here: the attach/detach hooks power-cycle the cart and rebuild the
+// io-device table the executing CPU dereferences, and the usbserver setters
+// reach ide64.c's usbserver_activate(), which closes/creates sockets and
+// creates/destroys usb_alarm on maincpu_alarm_context -- a queue the emulation
+// thread walks at every clock. That is the same main-thread/running-machine
+// race class the DetachCartridgePaused repro pinned down, so these funnel
+// through the CPU-thread task queue like ResetHard()/AttachCartridge do:
+// contexts/alarm lists can then only mutate from the thread that walks them.
+// With the interface paused (or the emulation thread stopped) the queued work
+// would never drain, so the calls run inline here as before, guarded by the
+// snapshotsManager lock just like SetReuEnabled().
+// Setting values before an IDE64 cartridge is attached is safe: the resource
+// value is stored and usbserver_activate() runs when the cart registers.
+//
+void CDebugInterfaceVice::WaitCpuDebugInterruptTasksApplied()
+{
+	// Callers model a synchronous contract: after the set, the applied state
+	// must be readable from this thread. If we just queued work for the CPU
+	// thread, wait -- bounded -- for ExecuteDebugInterruptTasks() to empty
+	// the queue. While running, that happens within an instruction; it only
+	// stretches if the debugger paused in the meantime, and a paused machine
+	// must not leave this call spinning, so bail out of the wait on the first
+	// sign of a pause (the task still applies once the queue drains).
+	int waitMs = 0;
+	while (this->hasPendingCpuDebugInterruptTasks.load(std::memory_order_acquire)
+		&& GetDebugMode() == DEBUGGER_MODE_RUNNING
+		&& waitMs < 2000)
+	{
+		SYS_Sleep(1);
+		waitMs++;
+	}
+}
+
+void CDebugInterfaceVice::AttachIde64Cartridge(CSlrString *filePath)
+{
+	char *asciiPath = filePath->GetStdASCII();
+	SYS_FixFileNameSlashes(asciiPath);
+
+	// .crt files carry a header and must go through the generic CRT path
+	// (type 0 = CARTRIDGE_CRT, which self-identifies as IDE64 via crt_getid);
+	// CARTRIDGE_IDE64 expects a RAW 64KiB/128KiB/512KiB ROM dump and would
+	// mis-attach a .crt. See c64cart.c and c64carthooks.c ("-cartide64" is
+	// documented as raw).
+	int type = CARTRIDGE_IDE64;
+	size_t len = strlen(asciiPath);
+	if (len > 4 && !strcasecmp(asciiPath + len - 4, ".crt"))
+	{
+		type = CARTRIDGE_CRT;
+	}
+
+	LOGD("CDebugInterfaceVice::AttachIde64Cartridge: type=%d path='%s'", type, asciiPath);
+
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		u32 asciiLen = strlen(asciiPath);
+		char *asciiPathCopy = new char[asciiLen + 1];
+		strcpy(asciiPathCopy, asciiPath);
+		CDebugInterfaceViceTaskAttachCartridge *task = new CDebugInterfaceViceTaskAttachCartridge(this, type, asciiPathCopy);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+
+		delete [] asciiPath;
+		return;
+	}
+
+	snapshotsManager->LockMutex();
+	cartridge_attach_image(type, asciiPath);
+	snapshotsManager->UnlockMutex();
+
+	delete [] asciiPath;
+}
+
+void CDebugInterfaceVice::DetachIde64Cartridge()
+{
+	LOGD("CDebugInterfaceVice::DetachIde64Cartridge");
+
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		CDebugInterfaceViceTaskCartridgeDetach *task = new CDebugInterfaceViceTaskCartridgeDetach(this, CARTRIDGE_IDE64);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+		return;
+	}
+
+	snapshotsManager->LockMutex();
+	cartridge_detach_image(CARTRIDGE_IDE64);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64Image(int deviceNum, const char *path)
+{
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		char resourceName[24];
+		sprintf(resourceName, "IDE64Image%d", deviceNum);
+		CDebugInterfaceViceTaskResourceSetString *task = new CDebugInterfaceViceTaskResourceSetString(this, resourceName, path);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+		return;
+	}
+
+	char resourceName[24];
+	sprintf(resourceName, "IDE64Image%d", deviceNum);
+
+	snapshotsManager->LockMutex();
+	resources_set_string(resourceName, path);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64Version(int version)
+{
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		// set_version() re-registers the cart, re-activates the usbserver and
+		// triggers a POWER_CYCLE reset; all of that with the CPU running.
+		CDebugInterfaceViceTaskResourceSetInt *task = new CDebugInterfaceViceTaskResourceSetInt(this, "IDE64Version", version);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+		return;
+	}
+
+	snapshotsManager->LockMutex();
+	resources_set_int("IDE64Version", version);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64UsbServerEnabled(bool enabled)
+{
+	LOGD("CDebugInterfaceVice::SetIde64UsbServerEnabled: %s", STRBOOL(enabled));
+
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		// set_usbserver() -> usbserver_activate() manipulates the listener
+		// socket pair and the usb_alarm; run it on the emulation thread.
+		CDebugInterfaceViceTaskResourceSetInt *task = new CDebugInterfaceViceTaskResourceSetInt(this, "IDE64USBServer", enabled ? 1 : 0);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+		return;
+	}
+
+	snapshotsManager->LockMutex();
+	resources_set_int("IDE64USBServer", enabled ? 1 : 0);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64UsbServerAddress(const char *address)
+{
+	LOGD("CDebugInterfaceVice::SetIde64UsbServerAddress: '%s'", address);
+
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		// set_usbserver_address() re-activates the usbserver while a listener
+		// socket is live; same CPU-thread requirement as the enable/disable.
+		CDebugInterfaceViceTaskResourceSetString *task = new CDebugInterfaceViceTaskResourceSetString(this, "IDE64USBServerAddress", address);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+		this->WaitCpuDebugInterruptTasksApplied();
+		return;
+	}
+
+	snapshotsManager->LockMutex();
+	resources_set_string("IDE64USBServerAddress", address);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64RtcSave(bool enabled)
+{
+	snapshotsManager->LockMutex();
+	resources_set_int("IDE64RTCSave", enabled ? 1 : 0);
+	snapshotsManager->UnlockMutex();
+}
+
+void CDebugInterfaceVice::SetIde64AutodetectSize(int deviceNum, bool enabled)
+{
+	char resourceName[32];
+	sprintf(resourceName, "IDE64AutodetectSize%d", deviceNum);
+
+	snapshotsManager->LockMutex();
+	resources_set_int(resourceName, enabled ? 1 : 0);
+	snapshotsManager->UnlockMutex();
+}
 
 void CDebugInterfaceVice::SetReuEnabled(bool isEnabled)
 {
@@ -1656,59 +2028,82 @@ void CDebugInterfaceVice::SetSettingIsWarpSpeed(bool isWarpSpeed)
 
 ///
 
-void CDebugInterfaceVice::GetSidTypes(std::vector<CSlrString *> *sidTypes)
+// Single list used by GetSidTypes and SetSidTypeAsync. The index is persisted in the settings,
+// new engines are appended at the end.
+struct CViceSidTypeEntry
 {
-	// 0-2
-	sidTypes->push_back(new CSlrString("6581 (ReSID)"));
-	sidTypes->push_back(new CSlrString("8580 (ReSID)"));
-	sidTypes->push_back(new CSlrString("8580 + digi boost (ReSID)"));
+	const char *name;
+	int engine;
+	int model;
+};
 
-	// 3-4
-	sidTypes->push_back(new CSlrString("6581 (FastSID)"));
-	sidTypes->push_back(new CSlrString("8580 (FastSID)"));
+static std::vector<CViceSidTypeEntry> BuildViceSidTypeTable()
+{
+	std::vector<CViceSidTypeEntry> table = {
+		// 0-2
+		{ "6581 (ReSID)", SID_ENGINE_RESID, SID_MODEL_6581 },
+		{ "8580 (ReSID)", SID_ENGINE_RESID, SID_MODEL_8580 },
+		{ "8580 + digi boost (ReSID)", SID_ENGINE_RESID, SID_MODEL_8580D },
+		// 3-4
+		{ "6581 (FastSID)", SID_ENGINE_FASTSID, SID_MODEL_6581 },
+		{ "8580 (FastSID)", SID_ENGINE_FASTSID, SID_MODEL_8580 },
+		// 5-14
+		{ "6581R3 4885 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R3_4885 },
+		{ "6581R3 0486S (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R3_0486S },
+		{ "6581R3 3984 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R3_3984 },
+		{ "6581R4AR 3789 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R4AR_3789 },
+		{ "6581R3 4485 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R3_4485 },
+		{ "6581R4 1986S (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_6581R4_1986S },
+		{ "8580R5 3691 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_8580R5_3691 },
+		{ "8580R5 3691 + digi (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_8580R5_3691D },
+		{ "8580R5 1489 (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_8580R5_1489 },
+		{ "8580R5 1489 + digi (ReSID-fp)", SID_ENGINE_RESID_FP, SID_MODEL_8580R5_1489D },
+#if defined(WIN32)
+		// 15
+		{ "HardSID", SID_ENGINE_HARDSID, SID_MODEL_DEFAULT },
+#endif
+	};
 
-	// 5-14
-	sidTypes->push_back(new CSlrString("6581R3 4885 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("6581R3 0486S (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("6581R3 3984 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("6581R4AR 3789 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("6581R3 4485 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("6581R4 1986S (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("8580R5 3691 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("8580R5 3691 + digi (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("8580R5 1489 (ReSID-fp)"));
-	sidTypes->push_back(new CSlrString("8580R5 1489 + digi (ReSID-fp)"));
+#if defined(HAVE_USBSID)
+	// 15 (16 on Windows), listed only when a board is attached at startup, as VICE does.
+	// usbsid_detect() enumerates without opening, the board stays free for other programs
+	// until the engine is selected.
+	int numBoards = usbsid_detect();
+	if (numBoards > 0)
+	{
+		LOGM("USBSID-Pico: %d board(s) attached, SID engine listed", numBoards);
+		table.push_back({ "USBSID-Pico", SID_ENGINE_USBSID, SID_MODEL_DEFAULT });
+	}
+	else
+	{
+		LOGM("USBSID-Pico: no board attached, SID engine not listed");
+	}
+#endif
+
+	return table;
 }
 
+// Built once on first use (menu creation or emulation start), thread safe static init.
+static const std::vector<CViceSidTypeEntry> &GetViceSidTypeTable()
+{
+	static const std::vector<CViceSidTypeEntry> table = BuildViceSidTypeTable();
+	return table;
+}
+
+void CDebugInterfaceVice::GetSidTypes(std::vector<CSlrString *> *sidTypes)
+{
+	for (const CViceSidTypeEntry &entry : GetViceSidTypeTable())
+	{
+		sidTypes->push_back(new CSlrString(entry.name));
+	}
+}
 
 void CDebugInterfaceVice::GetSidTypes(std::vector<const char *> *sidTypes)
 {
-	// 0-2
-	sidTypes->push_back("6581 (ReSID)");
-	sidTypes->push_back("8580 (ReSID)");
-	sidTypes->push_back("8580 + digi boost (ReSID)");
-	
-	// 3-4
-	sidTypes->push_back("6581 (FastSID)");
-	sidTypes->push_back("8580 (FastSID)");
-	
-	// 5-14
-	sidTypes->push_back("6581R3 4885 (ReSID-fp)");
-	sidTypes->push_back("6581R3 0486S (ReSID-fp)");
-	sidTypes->push_back("6581R3 3984 (ReSID-fp)");
-	sidTypes->push_back("6581R4AR 3789 (ReSID-fp)");
-	sidTypes->push_back("6581R3 4485 (ReSID-fp)");
-	sidTypes->push_back("6581R4 1986S (ReSID-fp)");
-	sidTypes->push_back("8580R5 3691 (ReSID-fp)");
-	sidTypes->push_back("8580R5 3691 + digi (ReSID-fp)");
-	sidTypes->push_back("8580R5 1489 (ReSID-fp)");
-	sidTypes->push_back("8580R5 1489 + digi (ReSID-fp)");
-	
-#if defined(WIN32)
-	// 15 hardsid
-	sidTypes->push_back("HardSID");
-#endif
-	
+	for (const CViceSidTypeEntry &entry : GetViceSidTypeTable())
+	{
+		sidTypes->push_back(entry.name);
+	}
 }
 
 int c64_change_sid_type_value_to_set = 0;
@@ -1734,62 +2129,84 @@ void CDebugInterfaceVice::SetSidTypeAsync(int sidType)
 {
 	LOGD("CDebugInterfaceVice::SetSidTypeAsync: sidType=%d", sidType);
 	
+	const std::vector<CViceSidTypeEntry> &table = GetViceSidTypeTable();
+	
+	// out of range (settings from another OS or build, or the USBSID-Pico entry while no board
+	// was attached at startup) falls back to the first entry. c64SettingsSIDEngineModel is kept,
+	// the stored choice comes back when the engine is listed again on a later start.
+	int index = 0;
+	if (sidType >= 0 && sidType < (int)table.size())
+	{
+		index = sidType;
+	}
+	else
+	{
+		LOGError("CDebugInterfaceVice::SetSidTypeAsync: SID type %d not available, using %s", sidType, table[0].name);
+	}
+	
 	snapshotsManager->LockMutex();
 	
-	switch(sidType)
+	sid_set_engine_model(table[index].engine, table[index].model);
+	
+	// sid_set_engine_model() ignores a failed engine open, verify the active engine
+	int activeEngine = -1;
+	resources_get_int("SidEngine", &activeEngine);
+	if (activeEngine != table[index].engine)
 	{
-		default:
-		case 0:
-			sid_set_engine_model(SID_ENGINE_RESID, SID_MODEL_6581);
-			break;
-		case 1:
-			sid_set_engine_model(SID_ENGINE_RESID, SID_MODEL_8580);
-			break;
-		case 2:
-			sid_set_engine_model(SID_ENGINE_RESID, SID_MODEL_8580D);
-			break;
-		case 3:
-			sid_set_engine_model(SID_ENGINE_FASTSID, SID_MODEL_6581);
-			break;
-		case 4:
-			sid_set_engine_model(SID_ENGINE_FASTSID, SID_MODEL_8580);
-			break;
-		case 5:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R3_4885);
-			break;
-		case 6:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R3_0486S);
-			break;
-		case 7:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R3_3984);
-			break;
-		case 8:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R4AR_3789);
-			break;
-		case 9:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R3_4485);
-			break;
-		case 10:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_6581R4_1986S);
-			break;
-		case 11:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_8580R5_3691);
-			break;
-		case 12:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_8580R5_3691D);
-			break;
-		case 13:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_8580R5_1489);
-			break;
-		case 14:
-			sid_set_engine_model(SID_ENGINE_RESID_FP, SID_MODEL_8580R5_1489D);
-			break;
-		case 15:
-			sid_set_engine_model(SID_ENGINE_HARDSID, SID_MODEL_DEFAULT);
-			break;
-			
+		LOGError("CDebugInterfaceVice::SetSidTypeAsync: engine %d not available, fall back to %s",
+				 table[index].engine, table[0].name);
+		
+		sid_set_engine_model(table[0].engine, table[0].model);
+		c64SettingsSIDEngineModel = 0;
+		
+		viewC64->ShowMessageError("%s is not available, using %s", table[index].name, table[0].name);
 	}
+	
 	snapshotsManager->UnlockMutex();
+}
+
+// apply USBSID settings to the engine, must run in the emulation thread context
+void CDebugInterfaceVice::SetUSBSIDSettingsAsync()
+{
+#ifdef HAVE_USBSID
+	resources_set_int("SidUSBSIDReadMode", c64SettingsUSBSIDReadMode);
+	resources_set_int("SidUSBSIDAudioMode", c64SettingsUSBSIDAudioMode);
+	resources_set_int("SidUSBSIDBufferSize", c64SettingsUSBSIDBufferSize);
+	resources_set_int("SidUSBSIDDiffSize", c64SettingsUSBSIDDiffSize);
+	usbsid_set_mute_on_pause(c64SettingsUSBSIDMuteOnPause ? 1 : 0);
+#endif
+}
+
+static void c64_change_usbsid_settings_trap(uint16_t addr, void *v)
+{
+	debugInterfaceVice->SetUSBSIDSettingsAsync();
+}
+
+void CDebugInterfaceVice::SetUSBSIDSettings()
+{
+#ifdef HAVE_USBSID
+	if (!isRunning)
+	{
+		// applied when the emulation thread starts
+		return;
+	}
+	interrupt_maincpu_trigger_trap(c64_change_usbsid_settings_trap, NULL);
+#endif
+}
+
+bool CDebugInterfaceVice::GetUSBSIDInfo(int *numSids, int *pcbVersion)
+{
+	*numSids = 0;
+	*pcbVersion = 0;
+#ifdef HAVE_USBSID
+	if (usbsid_is_connected())
+	{
+		*numSids = usbsid_get_numsids();
+		*pcbVersion = usbsid_get_pcbversion();
+		return true;
+	}
+#endif
+	return false;
 }
 
 //
@@ -2034,6 +2451,9 @@ int CDebugInterfaceVice::GetC64ModelType()
 void CDebugInterfaceVice::SetEmulationMaximumSpeed(int maximumSpeed)
 {
 	resources_set_int("Speed", maximumSpeed);
+#ifdef HAVE_USBSID
+	usbsid_set_overspeed(maximumSpeed > 100 ? 1 : 0);
+#endif
 	
 	if (maximumSpeed < 20)
 	{
@@ -2320,19 +2740,70 @@ u8 CDebugInterfaceVice::GetViaRegister(uint8 driveId, uint8 viaId, uint8 registe
 
 
 
-void CDebugInterfaceVice::MakeJmpC64(uint16 addr)
+// How long MakeJmpC64 waits for a jump requested while paused to be committed to
+// the CPU's working register set by the emulation thread. The commit normally
+// happens on the first wake-up of the pause loop, i.e. well under a millisecond;
+// the bound only exists so that a stopped or wedged emulation thread degrades to
+// "queued" instead of hanging the caller.
+#define C64D_MAKE_JMP_COMMIT_TIMEOUT_MS		250
+
+bool CDebugInterfaceVice::MakeJmpC64(uint16 addr)
 {
 	LOGD("CDebugInterfaceVice::MakeJmpC64: %04x", addr);
 	
-	if (c64d_debug_mode.load(std::memory_order_acquire) == DEBUGGER_MODE_PAUSED)
+	bool wasPaused = (c64d_debug_mode.load(std::memory_order_acquire) == DEBUGGER_MODE_PAUSED);
+	
+	c64d_set_c64_pc(addr);
+	
+	if (wasPaused)
 	{
-		c64d_set_c64_pc(addr);
+		// Preserve the paused state, then wake the pause loop: while paused the
+		// emulation thread dispatches no traps, so the PC change would otherwise not
+		// reach the CPU before the next single step. The pause loop applies it via
+		// c64d_apply_pending_debugger_pc().
 		c64d_set_debug_mode(DEBUGGER_MODE_PAUSED);
+		NotifyPauseChanged();
 	}
-	else
+	
+	if (!isRunning)
 	{
-		c64d_set_c64_pc(addr);
+		// Nothing is going to dispatch the change; report it as queued rather than
+		// pretending the CPU has moved.
+		LOGWarning("CDebugInterfaceVice::MakeJmpC64: %04x queued, emulation thread is not running", addr);
+		return false;
 	}
+	
+	if (!wasPaused)
+	{
+		// Running: the queued trap is dispatched at the top of the next main loop
+		// iteration, which the CPU reaches on its own within one instruction.
+		return true;
+	}
+	
+	if (!c64d_is_cpu_parked_in_pause_loop())
+	{
+		// The CPU has not reached a pause point yet. It commits the change on its own
+		// before it fetches its next opcode — at the trap dispatch, at the pause loop
+		// wake-up, or at the pause loop exit — so the contract still holds. Do not
+		// wait here: the emulation thread may need a debugger lock that this caller
+		// is holding to get there.
+		return true;
+	}
+	
+	unsigned long startTime = SYS_GetCurrentTimeInMillis();
+	while (c64d_is_pc_change_pending())
+	{
+		if ((SYS_GetCurrentTimeInMillis() - startTime) > (unsigned long)C64D_MAKE_JMP_COMMIT_TIMEOUT_MS)
+		{
+			LOGWarning("CDebugInterfaceVice::MakeJmpC64: %04x still queued after %dms, emulation thread parked but not servicing the pause loop",
+					   addr, C64D_MAKE_JMP_COMMIT_TIMEOUT_MS);
+			return false;
+		}
+		
+		SYS_Sleep(1);
+	}
+	
+	return true;
 }
 
 void CDebugInterfaceVice::MakeJmpNoResetC64(uint16 addr)
@@ -2666,7 +3137,19 @@ void CDebugInterfaceVice::AttachTape(CSlrString *filePath)
 
 void CDebugInterfaceVice::DetachTape()
 {
-	interrupt_maincpu_trigger_trap(tape_detach_trap, NULL);
+	// See DetachCartridge() below for why the trap cannot be the only route.
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		interrupt_maincpu_trigger_trap(tape_detach_trap, NULL);
+		return;
+	}
+
+	DetachTapeSynced();
+}
+
+void CDebugInterfaceVice::DetachTapeSynced()
+{
+	tape_detach_trap(0, NULL);
 }
 
 void CDebugInterfaceVice::DatasettePlay()
@@ -2728,16 +3211,6 @@ extern "C" {
 	void cartridge_trigger_freeze(void);
 }
 
-static void cartridge_attach_trap(uint16_t addr, void *v)
-{
-	char *filePath = (char*)v;
-	cartridge_attach_image(0, filePath);
-	
-	SYS_ReleaseCharBuf(filePath);
-
-	debugInterfaceVice->ResetEmulationFrameCounter();
-}
-
 static void cartridge_detach_trap(uint16_t addr, void *v)
 {
 	// -1 means all slots
@@ -2747,41 +3220,82 @@ static void cartridge_detach_trap(uint16_t addr, void *v)
 	c64d_maincpu_clk = 6;
 }
 
+// available via root/maincpu.h, which is not included here
+extern "C"
+{
+	void maincpu_reset(void);
+}
+
 void CDebugInterfaceVice::AttachCartridge(CSlrString *filePath)
 {
 	char *asciiPath = filePath->GetStdASCII();
 	
 	SYS_FixFileNameSlashes(asciiPath);
 
-//	this->SetDebugMode(C64_DEBUG_RUN_ONE_INSTRUCTION);
-//	SYS_Sleep(5000);
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		// CPU is executing. cartridge_attach_image() runs machine_powerup()
+		// -- mem_powerup() clears all of RAM on the caller's thread -- and
+		// only queues the power-cycle reset behind it. Doing that from the
+		// caller's thread while the emulation thread executes races the CPU
+		// into fetching the freshly zeroed memory as BRK opcodes, and the
+		// debugger auto-pauses on BRK before that queued reset is ever
+		// processed: the cart then never maps and the machine stays paused
+		// (the detach test's flapping "probe=128, frozen cycle counter").
+		// Reset/input already funnel through the CPU-thread task queue for
+		// exactly this reason; the attach does too now, so the power cycle
+		// triggers inside the CPU thread at a safe boundary and applies on
+		// the next interrupt check of the same loop.
+		u32 asciiLen = strlen(asciiPath);
+		char *asciiPathCopy = new char[asciiLen + 1];
+		strcpy(asciiPathCopy, asciiPath);
+		CDebugInterfaceViceTaskAttachCartridge *task = new CDebugInterfaceViceTaskAttachCartridge(this, CARTRIDGE_CRT, asciiPathCopy);
+		AddCpuDebugInterruptTask(task);
+		c64d_vice_input_tasks_flag = 1;
+	}
+	else
+	{
+		// Paused (or the emulation thread stopped): the queued reset is
+		// pending IK_RESET that only the executing CPU loop processes, so
+		// it would never run and the cart config from machine_reset()
+		// -- EXROM/GAME included -- would stay untouched: the attach
+		// reported success but nothing was mapped. maincpu_reset() is
+		// exactly the body that the CPU loop runs on IK_RESET; run it
+		// here. The machine stays paused at the reset entry, which is
+		// what the user asked for by having it paused.
+		cartridge_attach_image(0, asciiPath);
+		maincpu_reset();
+	}
 	
-//	gSoundEngine->LockMutex("CDebugInterfaceVice::CartridgeAttach");
-//	debugInterfaceVice->LockMutex();
-//	guiMain->LockMutex();
-
-	
-	cartridge_attach_image(0, asciiPath);
-
-	
-//	guiMain->UnlockMutex();
-//	debugInterfaceVice->UnlockMutex();
-//	gSoundEngine->UnlockMutex("CDebugInterfaceVice::CartridgeAttach");
-
-
-//	char *buf = SYS_GetCharBuf();
-//	strcpy(buf, filePath);
-//	interrupt_maincpu_trigger_trap(cartridge_attach_trap, buf);
-	
-//	SYS_Sleep(1000);
-//	this->SetDebugMode(C64_DEBUG_RUNNING);
-	
+	delete[] asciiPath;
 	debugInterfaceVice->ResetEmulationFrameCounter();
 }
 
 void CDebugInterfaceVice::DetachCartridge()
 {
-	interrupt_maincpu_trigger_trap(cartridge_detach_trap, NULL);
+	// A maincpu trap only runs when the CPU executes an instruction. Paused in
+	// the debugger -- or with the emulation thread stopped -- the trap sits in
+	// the queue forever, so the cartridge stays attached while the menu still
+	// reports "Cartridge detached". That is why Detach Cartridge looked dead
+	// while Detach Everything worked: CMainMenuBar::DetachEverything() follows
+	// its trap with SetDebugMode(DEBUGGER_MODE_RUNNING), which drains the queue;
+	// DetachCartridge() has nothing of the sort.
+	//
+	// Same shape as ResetHard(): trap while the CPU is running, do the work here
+	// when it is not. Staying paused is deliberate -- ResetHardSynced() documents
+	// that a paused user wants to keep debugging from where they are.
+	if (isRunning && GetDebugMode() == DEBUGGER_MODE_RUNNING)
+	{
+		interrupt_maincpu_trigger_trap(cartridge_detach_trap, NULL);
+		return;
+	}
+
+	DetachCartridgeSynced();
+}
+
+void CDebugInterfaceVice::DetachCartridgeSynced()
+{
+	cartridge_detach_trap(0, NULL);
 }
 
 void CDebugInterfaceVice::CartridgeFreezeButtonPressed()
@@ -2972,6 +3486,7 @@ static void load_snapshot_trap(uint16_t addr, void *v)
 	
 	c64d_update_c64_model();
 	
+	debugInterfaceVice->SetUSBSIDSettingsAsync();
 	debugInterfaceVice->SetSidTypeAsync(c64SettingsSIDEngineModel);
 	debugInterfaceVice->SetSidSamplingMethod(c64SettingsRESIDSamplingMethod);
 	debugInterfaceVice->SetSidEmulateFilters(c64SettingsRESIDEmulateFilters);
@@ -3003,6 +3518,7 @@ static void load_snapshot_trap(uint16_t addr, void *v)
 
 bool CDebugInterfaceVice::LoadFullSnapshot(char *filePath)
 {
+	snapshotsManager->InvalidateFrameNavigation("snapshot_load");
 	char *buf = SYS_GetCharBuf();
 	strcpy(buf, filePath);
 	
@@ -3063,6 +3579,7 @@ bool CDebugInterfaceVice::LoadFullSnapshot(CByteBuffer *byteBuffer)
 {
 	LOGD("LoadFullSnapshot");
 	debugInterfaceVice->LockMutex();
+	snapshotsManager->InvalidateFrameNavigation("snapshot_load");
 	gSoundEngine->LockMutex("LoadFullSnapshot");
 
 	int ret = c64_snapshot_read_from_memory(1, 1, 1, 1, 1, 1, byteBuffer->data, byteBuffer->length);
@@ -3093,6 +3610,8 @@ bool CDebugInterfaceVice::LoadChipsSnapshotSynced(CByteBuffer *byteBuffer)
 //											 unsigned char *snapshot_data, int snapshot_size);
 
 	LOGD("LoadChipsSnapshotSynced");
+	// Same reason as the save path -- see SaveFullSnapshotSynced().
+	CSnapshotsManager::CSnapshotOperationScope snapshotScope(snapshotsManager);
 	debugInterfaceVice->LockMutex();
 	gSoundEngine->LockMutex("LoadChipsSnapshotSynced");
 
@@ -3161,6 +3680,13 @@ bool CDebugInterfaceVice::SaveFullSnapshotSynced(CByteBuffer *byteBuffer,
 	int snapshotSize = 0;
 	u8 *snapshotData = NULL;
 
+	// c64_snapshot_write_in_memory() runs the drive CPUs forward, and they
+	// park in c64d_debug_pause_check(0) while the debugger is PAUSED. Whoever
+	// is calling us would then be waiting for an unpause only it could
+	// deliver. Raising this lets those pause checks unwind to the instruction
+	// boundary instead. See CSnapshotsManager::IsSnapshotOperationInProgress.
+	CSnapshotsManager::CSnapshotOperationScope snapshotScope(snapshotsManager);
+
 	debugInterfaceVice->LockMutex();
 	gSoundEngine->LockMutex("SaveFullSnapshotSynced");
 
@@ -3194,10 +3720,11 @@ bool CDebugInterfaceVice::SaveFullSnapshotSynced(CByteBuffer *byteBuffer,
 // this sets up drive internals from disk image so it is ready for the c64 basic run
 void CDebugInterfaceVice::PrepareDriveForBasicRun()
 {
-	viewC64->viewDrive1541Browser->UpdateDriveDiskID();
-
 	u8 buf[256];
-	dataAdapterViceDrive1541DiskContents->ReadSector(D64_BAM_TRACK-1, 0, buf);
+	if (!dataAdapterViceDrive1541DiskContents->ReadSector(D64_BAM_TRACK-1, 0, buf))
+		return;
+
+	viewC64->viewDrive1541Browser->UpdateDriveDiskID();
 	
 	for (int i = 0; i < 256; i++)
 	{
@@ -3312,6 +3839,10 @@ CSlrString *CDebugInterfaceVice::GetCodeMonitorPrompt()
 // because the lib.h header turns lib_strdup into a macro that rewrites the
 // declaration into an arity-mismatched lib_strdup_pinpoint signature.
 
+extern "C" {
+	int c64d_monitor_take_exit_request(int *driveNum, int *pc);
+}
+
 static void execute_monitor_command_trap(uint16_t addr, void *v)
 {
 	char *monitorCmdStr = (char*)v;
@@ -3319,6 +3850,37 @@ static void execute_monitor_command_trap(uint16_t addr, void *v)
 	mon_buffer_flush();
 	
 	LOGD("exit_mon=%d", exit_mon);
+}
+
+// The VICE monitor only records "leave the monitor" requests (g, g <addr>, x,
+// step, ...) in exit_mon and expects the monitor_startup() loop to act on
+// them. That loop never runs here: the debugger console feeds monitor_process()
+// directly, so apply the request ourselves. "g <addr>" wrote the PC into the
+// register struct of the addressed memspace, but the CPU loop works on its own
+// copy while paused, so route the jump through the debugger's own PC-change
+// path which commits it before the next opcode fetch.
+void CDebugInterfaceVice::ApplyCodeMonitorExitRequest()
+{
+	int driveNum = -1;
+	int pc = 0;
+	int request = c64d_monitor_take_exit_request(&driveNum, &pc);
+	
+	if (request == exit_mon_change_flow)
+	{
+		if (driveNum >= 0)
+		{
+			MakeJmp1541((uint16)pc);
+		}
+		else
+		{
+			MakeJmpC64((uint16)pc);
+		}
+	}
+	
+	if (request == exit_mon_change_flow || request == exit_mon_continue)
+	{
+		SetDebugMode(DEBUGGER_MODE_RUNNING);
+	}
 }
 
 bool CDebugInterfaceVice::ExecuteCodeMonitorCommand(CSlrString *commandStr)
@@ -3353,6 +3915,8 @@ bool CDebugInterfaceVice::ExecuteCodeMonitorCommand(CSlrString *commandStr)
 		mon_buffer_flush();
 		LOGD("exit_mon=%d", exit_mon);
 	}
+
+	ApplyCodeMonitorExitRequest();
 
 	return true;
 }

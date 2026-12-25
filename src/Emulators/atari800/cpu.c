@@ -764,9 +764,6 @@ INTERRUPT(0xfffe); \
 		
 //		LOGD("arrd_mark_execute PC=%04x", PC);
 
-		// atrd: mark cell execute
-		atrd_mark_atari_cell_execute(PC, PEEK_CODE_BYTE());
-		
 		//c64d_c64_instruction_cycle = 0;
 
 		// Check input tasks — only when flag is set (zero overhead when idle)
@@ -786,6 +783,7 @@ INTERRUPT(0xfffe); \
 				{
 					// atrd check PC breakpoint after IRQ or trap
 					atrd_check_pc_breakpoint(PC);
+					atrd_check_break_on_unexecuted_code(PC);
 					shouldSkipOneInstructionStep = atrd_debug_pause_check(0);
 				}
 			}
@@ -826,7 +824,9 @@ INTERRUPT(0xfffe); \
 		//
 		
 		
+		UWORD execPC = PC;
 		insn = GET_CODE_BYTE();
+		atrd_mark_atari_cell_execute(execPC, insn);
 
 #ifdef MONITOR_BREAKPOINTS
 #ifdef MONITOR_BREAK

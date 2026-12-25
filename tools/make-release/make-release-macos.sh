@@ -24,6 +24,9 @@ cd "$ROOT"
 
 VERSION="$(rd_version "$ROOT")"
 [ -n "$VERSION" ] || { echo "ERROR: could not parse RETRODEBUGGER_VERSION_STRING" >&2; exit 1; }
+RD_RELEASE_CHANNEL="${RD_RELEASE_CHANNEL:-unstable}"
+case "$RD_RELEASE_CHANNEL" in stable|unstable) ;; *) echo "ERROR: RD_RELEASE_CHANNEL must be stable or unstable" >&2; exit 1 ;; esac
+export OTHER_CPLUSPLUSFLAGS="${OTHER_CPLUSPLUSFLAGS:-} -DRETRODEBUGGER_RELEASE_CHANNEL=\\\"$RD_RELEASE_CHANNEL\\\""
 
 RELEASE_NAME="RetroDebugger-v$VERSION"
 ARTIFACT_NAME="RetroDebugger-v$VERSION-macos"   # universal: no arch suffix
@@ -37,7 +40,11 @@ rd_copy_common "$ROOT" "$RELEASE_DIR"   # no icons folder on macOS
 
 echo "==> [2/5] Building RetroDebugger (clean)"
 chmod +x "$ROOT/build-macos.sh"
-( cd "$ROOT" && ./build-macos.sh )
+# --clean: the stub+driver default is INCREMENTAL now (Phase 4); a release
+# keeps the from-scratch guarantee explicitly.
+# --clean cleans and EXITS (app-build-macos.sh); the build is the second call.
+# MT_LOGS on|off reaches the driver as --logs; CI sets it per matrix leg.
+( cd "$ROOT" && ./build-macos.sh --clean && ./build-macos.sh ${MT_LOGS:+--logs "$MT_LOGS"} )
 
 echo "==> [3/5] Copying app bundle"
 APP="$ROOT/build-macos/Build/Products/Release/Retro Debugger.app"

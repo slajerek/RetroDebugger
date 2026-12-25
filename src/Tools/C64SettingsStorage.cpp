@@ -113,6 +113,12 @@ bool c64SettingsRESIDEmulateFilters = true;
 int c64SettingsRESIDPassBand = 90;
 int c64SettingsRESIDFilterBias = 500;
 
+int c64SettingsUSBSIDReadMode = 0;
+int c64SettingsUSBSIDAudioMode = 0;
+int c64SettingsUSBSIDBufferSize = 8192;
+int c64SettingsUSBSIDDiffSize = 64;
+bool c64SettingsUSBSIDMuteOnPause = true;
+
 uint8 c64SettingsSIDStereo = 0;					// "SidStereo" 0=none, 1=stereo, 2=triple
 uint16 c64SettingsSIDStereoAddress = 0xD420;	// "SidStereoAddressStart"
 uint16 c64SettingsSIDTripleAddress = 0xDF00;	// "SidTripleAddressStart"
@@ -127,6 +133,28 @@ bool c64SettingsDatasetteResetWithCPU = false;
 //
 bool c64SettingsReuEnabled = false;
 int c64SettingsReuSize = 16384;
+
+//
+// IDE64. Everything here is restored in the POSTLAUNCH block: PRELAUNCH runs
+// before InitViceC64() has created debugInterfaceC64 and before VICE exists.
+//
+CSlrString *c64SettingsIDE64RomPath = NULL;
+CSlrString *c64SettingsIDE64Image[4] = { NULL, NULL, NULL, NULL };
+int c64SettingsIDE64Version = 1;			// V4.1, VICE's own default
+bool c64SettingsIDE64UsbServerEnabled = false;
+CSlrString *c64SettingsIDE64UsbServerAddress = NULL;
+bool c64SettingsIDE64RtcSave = false;
+bool c64SettingsIDE64AutodetectSize[4] = { true, true, true, true };
+
+// The command line wins over stored settings. VICE parses argv inside
+// InitViceC64(), which runs BEFORE the POSTLAUNCH restore, so without these
+// flags a stored value would silently overwrite -IDE64USB / -IDE64USBAddress
+// / -IDE64version / -IDE64image<n> / an attached cartridge.
+bool c64SettingsIDE64CliOverrideUsbServer = false;
+bool c64SettingsIDE64CliOverrideUsbAddress = false;
+bool c64SettingsIDE64CliOverrideVersion = false;
+bool c64SettingsIDE64CliOverrideImage[4] = { false, false, false, false };
+bool c64SettingsIDE64CliOverrideRom = false;
 
 bool c64SettingsMuteSIDOnPause = false;
 
@@ -281,6 +309,38 @@ bool c64SettingsEmulatedMouseC64Enabled = false;
 int c64SettingsEmulatedMouseC64Type = 0;
 u8 c64SettingsEmulatedMouseC64Port = 0;
 bool c64SettingsEmulatedMouseCursorAutoHide = true;
+int c64SettingsC64PointerDevice = C64_POINTER_NONE;
+static bool c64SettingsC64PointerDeviceWasLoaded = false;
+
+bool C64PointerDeviceIsMouse(int deviceType)
+{
+	return deviceType >= C64_POINTER_MOUSE_1351 && deviceType <= C64_POINTER_MOUSE_KOALAPAD;
+}
+
+bool C64PointerDeviceIsLightPen(int deviceType)
+{
+	return deviceType >= C64_POINTER_LIGHTPEN_UP && deviceType <= C64_POINTER_LIGHTPEN_INKWELL;
+}
+
+int C64ResolvePointerDeviceSettings(bool pointerDeviceWasLoaded, int pointerDevice,
+									bool legacyMouseEnabled, int legacyMouseType, u8 *port)
+{
+	if (!pointerDeviceWasLoaded)
+	{
+		if (legacyMouseEnabled && legacyMouseType >= 0 && legacyMouseType <= 8)
+			pointerDevice = C64_POINTER_MOUSE_1351 + legacyMouseType;
+		else
+			pointerDevice = C64_POINTER_NONE;
+	}
+
+	if (pointerDevice < C64_POINTER_NONE || pointerDevice >= C64_POINTER_DEVICE_COUNT)
+		pointerDevice = C64_POINTER_NONE;
+
+	if (*port > 1 || C64PointerDeviceIsLightPen(pointerDevice))
+		*port = 0;
+
+	return pointerDevice;
+}
 
 //
 float c64SettingsPaintGridCharactersColorR = 0.7f;
@@ -554,6 +614,11 @@ void C64DebuggerStoreSettings()
 	storeSettingI32(byteBuffer, "RESIDFilterBias", c64SettingsRESIDFilterBias);
 	
 	storeSettingU8(byteBuffer, "SIDEngineModel", c64SettingsSIDEngineModel);
+	storeSettingI32(byteBuffer, "USBSIDReadMode", c64SettingsUSBSIDReadMode);
+	storeSettingI32(byteBuffer, "USBSIDAudioMode", c64SettingsUSBSIDAudioMode);
+	storeSettingI32(byteBuffer, "USBSIDBufferSize", c64SettingsUSBSIDBufferSize);
+	storeSettingI32(byteBuffer, "USBSIDDiffSize", c64SettingsUSBSIDDiffSize);
+	storeSettingBool(byteBuffer, "USBSIDMuteOnPause", c64SettingsUSBSIDMuteOnPause);
 
 	storeSettingBool(byteBuffer, "MuteSIDOnPause", c64SettingsMuteSIDOnPause);
 	storeSettingBool(byteBuffer, "RunSIDWhenWarp", c64SettingsRunSIDWhenInWarp);
@@ -592,6 +657,28 @@ void C64DebuggerStoreSettings()
 	
 	storeSettingBool(byteBuffer, "ReuEnabled", c64SettingsReuEnabled);
 	storeSettingI32(byteBuffer, "ReuSize", c64SettingsReuSize);
+
+	// IDE64 -- POSTLAUNCH on purpose, see the note at the globals
+	if (c64SettingsIDE64RomPath != NULL)
+		storeSettingString(byteBuffer, "IDE64RomPath", c64SettingsIDE64RomPath);
+	for (int i = 0; i < 4; i++)
+	{
+		if (c64SettingsIDE64Image[i] != NULL)
+		{
+			char settingName[24];
+			sprintf(settingName, "IDE64Image%d", i + 1);
+			storeSettingString(byteBuffer, settingName, c64SettingsIDE64Image[i]);
+		}
+
+		char autodetectName[32];
+		sprintf(autodetectName, "IDE64AutodetectSize%d", i + 1);
+		storeSettingBool(byteBuffer, autodetectName, c64SettingsIDE64AutodetectSize[i]);
+	}
+	storeSettingI32(byteBuffer, "IDE64Version", c64SettingsIDE64Version);
+	storeSettingBool(byteBuffer, "IDE64USBServer", c64SettingsIDE64UsbServerEnabled);
+	if (c64SettingsIDE64UsbServerAddress != NULL)
+		storeSettingString(byteBuffer, "IDE64USBServerAddress", c64SettingsIDE64UsbServerAddress);
+	storeSettingBool(byteBuffer, "IDE64RTCSave", c64SettingsIDE64RtcSave);
 #endif
 	
 #if defined(RUN_ATARI)
@@ -628,6 +715,7 @@ void C64DebuggerStoreSettings()
 	storeSettingBool(byteBuffer, "EmulatedMouseC64Enabled", c64SettingsEmulatedMouseC64Enabled);
 	storeSettingI32(byteBuffer, "EmulatedMouseC64Type", c64SettingsEmulatedMouseC64Type);
 	storeSettingU8(byteBuffer, "EmulatedMouseC64Port", c64SettingsEmulatedMouseC64Port);
+	storeSettingI32(byteBuffer, "C64PointerDevice", c64SettingsC64PointerDevice);
 
 	//
 	storeSettingU8(byteBuffer, "DisassemblyBackgroundColor", c64SettingsDisassemblyBackgroundColor);
@@ -759,6 +847,12 @@ void C64DebuggerRestoreSettings(uint8 settingsBlockType)
 	}
 	
 	C64DebuggerReadSettingsValues(byteBuffer, settingsBlockType);
+
+	c64SettingsC64PointerDevice = C64ResolvePointerDeviceSettings(
+			c64SettingsC64PointerDeviceWasLoaded, c64SettingsC64PointerDevice,
+			c64SettingsEmulatedMouseC64Enabled, c64SettingsEmulatedMouseC64Type,
+			&c64SettingsEmulatedMouseC64Port);
+	c64SettingsEmulatedMouseC64Enabled = C64PointerDeviceIsMouse(c64SettingsC64PointerDevice);
 	
 	delete byteBuffer;
 	
@@ -799,6 +893,10 @@ void C64DebuggerRestoreSettings(uint8 settingsBlockType)
 		c64SettingsC64UPassword = new CSlrString("");
 	if (c64SettingsC64ULocalIP == NULL)
 		c64SettingsC64ULocalIP = new CSlrString("");
+
+	// IDE64: VICE's own default address for the USB server (pc-link)
+	if (c64SettingsIDE64UsbServerAddress == NULL)
+		c64SettingsIDE64UsbServerAddress = new CSlrString("ip4://127.0.0.1:64245");
 }
 
 void C64DebuggerReadSettingsValues(CByteBuffer *byteBuffer, uint8 settingsBlockType)
@@ -1333,6 +1431,41 @@ void C64DebuggerSetSetting(const char *name, void *value)
 			}
 			return;
 		}
+		else if (!strcmp(name, "USBSIDReadMode")
+				 || !strcmp(name, "USBSIDAudioMode")
+				 || !strcmp(name, "USBSIDBufferSize")
+				 || !strcmp(name, "USBSIDDiffSize")
+				 || !strcmp(name, "USBSIDMuteOnPause"))
+		{
+			if (!strcmp(name, "USBSIDReadMode"))
+			{
+				c64SettingsUSBSIDReadMode = (*((int*)value)) ? 1 : 0;
+			}
+			else if (!strcmp(name, "USBSIDAudioMode"))
+			{
+				c64SettingsUSBSIDAudioMode = (*((int*)value)) ? 1 : 0;
+			}
+			else if (!strcmp(name, "USBSIDBufferSize"))
+			{
+				int v = *((int*)value);
+				c64SettingsUSBSIDBufferSize = (v < 256) ? 256 : v;
+			}
+			else if (!strcmp(name, "USBSIDDiffSize"))
+			{
+				int v = *((int*)value);
+				c64SettingsUSBSIDDiffSize = (v < 16) ? 16 : v;
+			}
+			else
+			{
+				c64SettingsUSBSIDMuteOnPause = *((bool*)value);
+			}
+
+			if (viewC64->debugInterfaceC64)
+			{
+				viewC64->debugInterfaceC64->SetUSBSIDSettings();
+			}
+			return;
+		}
 		else if (!strcmp(name, "RESIDSamplingMethod"))
 		{
 			int v = *((int*)value);
@@ -1676,6 +1809,104 @@ void C64DebuggerSetSetting(const char *name, void *value)
 			int v = *((int*)value);
 			c64SettingsReuSize = v;
 			viewC64->debugInterfaceC64->SetReuSize(v);
+			return;
+		}
+		//
+		// IDE64. Each handler updates the global unconditionally so the menu
+		// shows the stored state, but skips the apply when the same thing was
+		// given on the command line -- VICE already applied that, and this
+		// restore runs afterwards.
+		//
+		else if (!strcmp(name, "IDE64RomPath"))
+		{
+			if (c64SettingsIDE64RomPath != NULL)
+				delete c64SettingsIDE64RomPath;
+			c64SettingsIDE64RomPath = new CSlrString((CSlrString*)value);
+
+			if (!c64SettingsIDE64CliOverrideRom)
+				viewC64->debugInterfaceC64->AttachIde64Cartridge(c64SettingsIDE64RomPath);
+			else
+				LOGD("IDE64RomPath: command line takes precedence, not attaching stored ROM");
+			return;
+		}
+		else if (!strncmp(name, "IDE64Image", 10) && strlen(name) == 11)
+		{
+			int deviceIndex = name[10] - '1';
+			if (deviceIndex < 0 || deviceIndex > 3)
+				return;
+
+			if (c64SettingsIDE64Image[deviceIndex] != NULL)
+				delete c64SettingsIDE64Image[deviceIndex];
+			c64SettingsIDE64Image[deviceIndex] = new CSlrString((CSlrString*)value);
+
+			if (!c64SettingsIDE64CliOverrideImage[deviceIndex])
+			{
+				char *asciiPath = c64SettingsIDE64Image[deviceIndex]->GetStdASCII();
+				viewC64->debugInterfaceC64->SetIde64Image(deviceIndex + 1, asciiPath);
+				delete [] asciiPath;
+			}
+			else
+			{
+				LOGD("%s: command line takes precedence, not applying stored value", name);
+			}
+			return;
+		}
+		else if (!strcmp(name, "IDE64Version"))
+		{
+			int v = *((int*)value);
+			c64SettingsIDE64Version = v;
+
+			if (!c64SettingsIDE64CliOverrideVersion)
+				viewC64->debugInterfaceC64->SetIde64Version(v);
+			else
+				LOGD("IDE64Version: command line takes precedence, not applying stored value");
+			return;
+		}
+		else if (!strcmp(name, "IDE64USBServer"))
+		{
+			bool v = *((bool*)value);
+			c64SettingsIDE64UsbServerEnabled = v;
+
+			if (!c64SettingsIDE64CliOverrideUsbServer)
+				viewC64->debugInterfaceC64->SetIde64UsbServerEnabled(v);
+			else
+				LOGD("IDE64USBServer: command line takes precedence, not applying stored value");
+			return;
+		}
+		else if (!strcmp(name, "IDE64USBServerAddress"))
+		{
+			if (c64SettingsIDE64UsbServerAddress != NULL)
+				delete c64SettingsIDE64UsbServerAddress;
+			c64SettingsIDE64UsbServerAddress = new CSlrString((CSlrString*)value);
+
+			if (!c64SettingsIDE64CliOverrideUsbAddress)
+			{
+				char *asciiAddress = c64SettingsIDE64UsbServerAddress->GetStdASCII();
+				viewC64->debugInterfaceC64->SetIde64UsbServerAddress(asciiAddress);
+				delete [] asciiAddress;
+			}
+			else
+			{
+				LOGD("IDE64USBServerAddress: command line takes precedence, not applying stored value");
+			}
+			return;
+		}
+		else if (!strcmp(name, "IDE64RTCSave"))
+		{
+			bool v = *((bool*)value);
+			c64SettingsIDE64RtcSave = v;
+			viewC64->debugInterfaceC64->SetIde64RtcSave(v);
+			return;
+		}
+		else if (!strncmp(name, "IDE64AutodetectSize", 19) && strlen(name) == 20)
+		{
+			int deviceIndex = name[19] - '1';
+			if (deviceIndex < 0 || deviceIndex > 3)
+				return;
+
+			bool v = *((bool*)value);
+			c64SettingsIDE64AutodetectSize[deviceIndex] = v;
+			viewC64->debugInterfaceC64->SetIde64AutodetectSize(deviceIndex + 1, v);
 			return;
 		}
 		else if (!strcmp(name, "C64ProfilerOutputPath"))
@@ -2138,6 +2369,13 @@ void C64DebuggerSetSetting(const char *name, void *value)
 		c64SettingsEmulatedMouseC64Port = v;
 		return;
 	}
+	else if (!strcmp(name, "C64PointerDevice"))
+	{
+		i32 v = *((i32*)value);
+		c64SettingsC64PointerDevice = v;
+		c64SettingsC64PointerDeviceWasLoaded = true;
+		return;
+	}
 	else if (!strcmp(name, "DisassemblyBackgroundColor"))
 	{
 		u8 v = *((u8*)value);
@@ -2369,4 +2607,3 @@ void C64DebuggerSetSetting(const char *name, void *value)
 }
 
 //
-

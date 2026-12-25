@@ -200,6 +200,7 @@ extern "C"{
 #include "CDebugInterfaceMenuItemView.h"
 
 #include "C64D_InitPlugins.h"
+#include "MT_UiScale.h"
 #include "C64DebuggerPluginGoatTracker.h"
 #include "CPluginsManager.h"
 #include "CViewC64GoatTracker.h"
@@ -268,8 +269,6 @@ unsigned long c64dStartupTime = 0;
 #define COLOR_ADDR	0xD800
 
 // remove me:
-void TEST_Editor();
-void TEST_Editor_Render();
 
 const ImGuiInputTextFlags defaultHexInputFlags = ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase;
 
@@ -551,11 +550,11 @@ CViewC64::CViewC64(float posX, float posY, float posZ, float sizeX, float sizeY)
 	
 	// open/save file dialogs replacement
 	viewSelectFile = new CGuiViewSelectFile(100, 100, -3.0, 400, 300, false, this);
-	viewSelectFile->SetFont(fontDefaultCBMShifted, 2.0f);
+	viewSelectFile->SetFont(fontDefaultCBMShifted, MT_UiScaled(2.0f));
 //	guiMain->AddGuiElement(viewSelectFile);
 
 	viewSaveFile = new CGuiViewSaveFile(100, 100, -3.0, 400, 300, this);
-	viewSaveFile->SetFont(fontDefaultCBMShifted, 2.0f);
+	viewSaveFile->SetFont(fontDefaultCBMShifted, MT_UiScaled(2.0f));
 //	guiMain->AddGuiElement(viewSaveFile);
 		
 	SYS_AddApplicationPauseResumeListener(this);
@@ -3422,7 +3421,13 @@ bool CViewC64::DoNotTouchedMove(float x, float y)
 	mouseCursorX = x;
 	mouseCursorY = y;
 
-	if (c64SettingsEmulatedMouseC64Enabled && c64SettingsEmulatedMouseCursorAutoHide)
+	if (debugInterfaceC64->IsEmulatedLightPenEnabled()
+		&& !viewC64Screen->IsInsideView(x, y))
+	{
+		debugInterfaceC64->EmulatedPointerSetPosition(-1, -1, false);
+	}
+
+	if (debugInterfaceC64->IsEmulatedPointerEnabled() && c64SettingsEmulatedMouseCursorAutoHide)
 	{
 		// do not show mouse cursor on mouse move when emulated mouse is autohide or grabbed
 		return false;
@@ -3729,7 +3734,7 @@ void CViewC64::CreateDefaultUIFont()
 		fontConfig.SizePixels = gDefaultFontSize;
 		fontConfig.OversampleH = gDefaultFontOversampling;
 		fontConfig.OversampleV = gDefaultFontOversampling;
-		imFontDefault = io.Fonts->AddFontDefault();
+		imFontDefault = io.Fonts->AddFontDefault(&fontConfig);
 	}
 //	else if (!strcmp(defaultFontPath, "Custom"))
 //	{
@@ -3859,7 +3864,7 @@ void CViewC64::CheckMouseCursorVisibility()
 		}
 		
 		// we are full screen, do we need to grab cursor by emulated mouse?
-		if (c64SettingsEmulatedMouseC64Enabled && guiMain->viewFullScreen == viewC64Screen
+		if (debugInterfaceC64->IsEmulatedPointerEnabled() && guiMain->viewFullScreen == viewC64Screen
 			&& c64SettingsEmulatedMouseCursorAutoHide)
 		{
 			// hide cursor
@@ -3885,7 +3890,7 @@ void CViewC64::CheckMouseCursorVisibility()
 	else
 	{
 		// not fullscreen
-		if (c64SettingsEmulatedMouseC64Enabled && c64SettingsEmulatedMouseCursorAutoHide)
+		if (debugInterfaceC64->IsEmulatedPointerEnabled() && c64SettingsEmulatedMouseCursorAutoHide)
 		{
 			// hide mouse cursor when on c64 screen
 			if (viewC64Screen->IsInsideView(guiMain->mousePosX, guiMain->mousePosY))

@@ -7,8 +7,8 @@ class CDebuggerApi;
 
 // Post-emit peephole optimizer for 6502 speedcode in C64 RAM.
 //
-// The emit pipelines (CFadeEffect::Emit6502Effect, the various
-// Remapper emit functions, ...) generate code in straightforward,
+// The plugin emit pipelines (effect speedcode generators and the
+// like) generate code in straightforward,
 // pattern-driven shapes. That makes the emit code easy to read and
 // extend, but it also leaves redundant byte-sequences sitting in the
 // final image — TAX immediately followed by TXA, LDA + LDX of the

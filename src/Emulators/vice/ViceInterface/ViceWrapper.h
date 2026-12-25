@@ -4,6 +4,7 @@
 #include "SYS_Types.h"
 #include "DebuggerDefs.h"
 #include "vicetypes.h"
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C++" {
@@ -218,9 +219,11 @@ void c64d_debug_mode_store(int newMode);
 #endif
 
 void c64d_c64_check_pc_breakpoint(uint16 pc);
+void c64d_c64_check_break_on_unexecuted_code(uint16 pc);
 void c64d_c64_check_raster_breakpoint(uint16 rasterLine);
 int c64d_c64_is_checking_irq_breakpoints_enabled();
 void c64d_drive1541_check_pc_breakpoint(uint16 pc);
+void c64d_drive1541_check_break_on_unexecuted_code(uint16 pc);
 int c64d_drive1541_is_checking_irq_breakpoints_enabled();
 void c64d_drive1541_check_irqiec_breakpoint();
 void c64d_drive1541_check_irqvia1_breakpoint();
@@ -230,6 +233,71 @@ void c64d_c64_check_irqvic_breakpoint();
 void c64d_c64_check_irqcia_breakpoint(int ciaNum);
 void c64d_c64_check_irqnmi_breakpoint();
 void c64d_debug_pause_check(int allowRestore);
+
+// c64d: deferred PC change requested by the debugger (CDebugInterfaceVice::MakeJmpC64).
+// c64d_set_c64_pc() queues a VICE trap to write the CPU's PC, but that trap is only
+// dispatched at the top of the main CPU loop, which is ABOVE the pause point a CPU
+// breakpoint parks on. c64d_apply_pending_debugger_pc() writes the working register
+// set directly and MUST only be called from the emulation thread with the CPU between
+// instructions (from the pause loop, or at the pause-loop exit in maincpu_mainloop).
+// It returns 1 if a pending change was applied.
+int c64d_is_pc_change_pending(void);
+int c64d_apply_pending_debugger_pc(void);
+
+// 1 while the emulation thread is parked in the pause loop holding no debugger locks.
+int c64d_is_cpu_parked_in_pause_loop(void);
+
+// Drive8-only observation, not a lease against reset, GUI actions, or shutdown.
+int c64d_is_drive1541_available(void);
+int c64d_drive1541_try_begin_control(void);
+void c64d_drive1541_end_control(void);
+typedef struct c64d_drive1541_pause_result_s
+{
+	int debugMode;
+	int parked;
+	int pauseRequested;
+} c64d_drive1541_pause_result_t;
+enum
+{
+	C64D_DRIVE_PAUSE_OBSERVED = 0,
+	C64D_DRIVE_PAUSE_TIMEOUT,
+	C64D_DRIVE_CONTROL_BUSY,
+	C64D_DRIVE_UNAVAILABLE,
+	C64D_DRIVE_INVALID_ARGUMENT,
+	C64D_DRIVE_PAUSE_PENDING,
+	C64D_DRIVE_TARGET_OBSERVED,
+	C64D_DRIVE_ALREADY_AT_TARGET,
+	C64D_DRIVE_STOPPED_UNKNOWN,
+	C64D_DRIVE_RUN_TIMEOUT,
+	C64D_DRIVE_NOT_PAUSED
+};
+// Pure observation decision, shared by polling and focused unit tests.
+int c64d_drive1541_pause_outcome(int mode, int parked, int deadlineReached);
+// timeoutMs0..5000 bounds observation waiting, not forced CPU suspension.
+int c64d_drive1541_pause(int timeoutMs, c64d_drive1541_pause_result_t *result);
+
+typedef struct c64d_drive1541_run_result_s
+{
+	uint64_t requestId;
+	int initialPc; // -1 until an available drive was sampled
+	int resumed;
+	int ownedTargetHit;
+	c64d_drive1541_pause_result_t pause;
+} c64d_drive1541_run_result_t;
+// Device8 only; address0..65535, timeoutMs1..5000.  Does not modify user breakpoints.
+int c64d_drive1541_run_until(int address, int timeoutMs, c64d_drive1541_run_result_t *result);
+void c64d_drive1541_control_boundary(uint16 pc);
+
+typedef struct c64d_drive1541_state_s
+{
+	uint16 pc;
+	uint8 a, x, y, sp, flags;
+	uint64_t cycle;
+	int model;
+	int headTrackPosition;
+} c64d_drive1541_state_t;
+// One best-effort drive8 sample, with complete N/Z status; caller uses normal API locking.
+int c64d_drive1541_sample_state(c64d_drive1541_state_t *state);
 
 void c64d_show_message(char *message);
 
@@ -321,6 +389,9 @@ unsigned int c64d_get_frame_num();
 void c64d_reset_counters();
 
 int c64d_is_performing_snapshot_restore();
+int c64d_is_external_snapshot_request_active();
+// True while a snapshot save/load is running, whoever started it.
+int c64d_is_snapshot_operation_in_progress();
 int c64d_check_cpu_snapshot_manager_restore();
 void c64d_check_cpu_snapshot_manager_store();
 void c64d_check_snapshot_interval();
@@ -365,4 +436,3 @@ void c64d_unlock_mutex();
 #endif
 
 #endif
-

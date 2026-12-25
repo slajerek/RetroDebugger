@@ -3,8 +3,11 @@
 #include "CDebuggerServerApi.h"
 #include "CDebuggerServer.h"
 #include "CDebugInterface.h"
+#include "CSnapshotsManager.h"
 #include "CDebuggerApi.h"
 #include "CDebugSymbols.h"
+#include "CDebugMemory.h"
+#include "CDebugMemoryCell.h"
 #include "CDebugSymbolsSegment.h"
 #include "CDebugBreakpointsAddr.h"
 #include "CDebugBreakpointsData.h"
@@ -19,6 +22,10 @@
 
 using namespace std;
 using namespace nlohmann;
+
+// How long a remote snapshot save/load waits for the emulation thread to reach
+// a CPU instruction boundary before failing (covers paused-mode 16ms polling).
+static const u32 SNAPSHOT_BOUNDARY_TIMEOUT_MS = 5000;
 
 // PNG in-memory write helpers for screen/snapshot endpoint
 static void PngWriteCallback(png_structp png_ptr, png_bytep data, png_size_t length)
@@ -55,6 +62,21 @@ static void RegisterEndpoint(CDebuggerServer *server, const char *fn, const char
 	server->AddEndpointFunction(desc, handler);
 }
 
+static json MemoryAccessToJson(const DebugMemoryCellAccess &access)
+{
+	json result = {{"available", access.IsAvailable()}, {"pc", nullptr},
+		{"cycle", nullptr}, {"frame", nullptr}, {"rasterLine", nullptr}, {"rasterCycle", nullptr}};
+	if (access.IsAvailable())
+	{
+		result["pc"] = access.pc;
+		result["cycle"] = access.cycle;
+		if (access.frame != (u32)-1) result["frame"] = access.frame;
+		if (access.rasterLine >= 0) result["rasterLine"] = access.rasterLine;
+		if (access.rasterCycle >= 0) result["rasterCycle"] = access.rasterCycle;
+	}
+	return result;
+}
+
 void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 {
 	LOGD("CDebuggerServerApi::RegisterEndpoints: /%s", debugInterface->GetPlatformNameEndpointString());
@@ -68,6 +90,52 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 
 	char *buf = SYS_GetCharBuf();
 	const char *plat = debugInterface->GetPlatformNameEndpointString();
+
+	// Existing native frame navigation, with an optional bounded completion wait.
+	for (bool statusOnly : {true, false})
+	{
+		EndpointDescriptor desc;
+		desc.fn = std::string(plat) + (statusOnly ? "/timeline/status" : "/timeline/frame");
+		desc.platform = plat;
+		desc.category = "timeline";
+		desc.description = statusOnly ? "C64-only read-only frame history/recording status"
+			: "C64-only native frame navigation; optionally wait for a request-specific paused observation";
+		desc.paramsSchema = {{"type", "object"}, {"additionalProperties", false}};
+		if (statusOnly)
+			desc.paramsSchema["properties"] = {{"requestId", {{"type", "integer"}, {"minimum", 1}, {"maximum", UINT64_MAX}}}};
+		else
+		{
+			desc.paramsSchema["properties"] = {
+				{"frame", {{"type", "integer"}, {"minimum", 0}, {"maximum", INT_MAX}}},
+				{"waitMs", {{"type", "integer"}, {"minimum", 0}, {"maximum", TimelineNavigation::MaxWaitMs}}}};
+			desc.paramsSchema["required"] = json::array({"frame"});
+		}
+		server->AddEndpointFunction(desc,
+			[this, server, statusOnly](const string token, json params, unsigned char *, int) -> vector<char>*
+		{
+			if (debugInterface->GetEmulatorType() != EMULATOR_TYPE_C64_VICE)
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "unsupported_platform"}}, NULL, 0);
+			TimelineNavigation::Arguments args;
+			if (!TimelineNavigation::ParseEndpoint(params, statusOnly, args))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "invalid_timeline_arguments"}}, NULL, 0);
+			CSnapshotsManager *manager = debugInterface->snapshotsManager;
+			if (!manager)
+				return server->PrepareResult(HTTP_SERVICE_UNAVAILABLE, token, {{"error", "timeline_unavailable"}}, NULL, 0);
+			json result;
+			if (statusOnly)
+				result = args.requestId ? TimelineNavigation::ObservationJson(manager->WaitForFrameNavigation(args.requestId, 0))
+					: TimelineNavigation::StatusJson(manager->GetFrameNavigationStatus());
+			else
+			{
+				uint64_t requestId = 0;
+				auto admission = manager->RequestFrameNavigation(args.frame, args.waitMs < 0 ? nullptr : &requestId);
+				result = admission.accepted && args.waitMs >= 0
+					? TimelineNavigation::ObservationJson(manager->WaitForFrameNavigation(requestId, args.waitMs))
+					: TimelineNavigation::ResultJson(admission, args.frame);
+			}
+			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+		});
+	}
 	
 	sprintf(buf, "%s/reset/hard", plat);
 	RegisterEndpoint(server, buf, plat, "control", "Hard reset the machine",
@@ -99,6 +167,85 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 	{
 		debuggerApi->DetachEverything();
 		return server->PrepareResult(HTTP_OK, token, json(), NULL, 0);
+	});
+
+	sprintf(buf, "%s/detachDiskImage", plat);
+	RegisterEndpoint(server, buf, plat, "control", "Detach the disk image from one drive without resetting the machine",
+	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+	{
+		int device = debuggerApi->GetDefaultDiskDriveNumber();
+		if (params.contains("device"))
+		{
+			device = params.at("device").get<int>();
+		}
+		
+		json result;
+		result["platform"] = debugInterface->GetPlatformNameEndpointString();
+		result["device"] = device;
+		
+		if (!debuggerApi->DetachDriveDisk(device))
+		{
+			result["error"] = "disk detach is not supported by this platform, or the device number is out of range";
+			return server->PrepareResult(HTTP_BAD_REQUEST, token, result, NULL, 0);
+		}
+		
+		json ev;
+		ev["platform"] = debugInterface->GetPlatformNameEndpointString();
+		ev["device"] = device;
+		server->BroadcastEvent("media.detached", ev);
+		
+		result["status"] = "detached";
+		return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
+	});
+
+	sprintf(buf, "%s/attachDiskImage", plat);
+	RegisterEndpoint(server, buf, plat, "control", "Attach one disk image without resetting, loading, or running a program",
+	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+	{
+		json result;
+		result["platform"] = debugInterface->GetPlatformNameEndpointString();
+		if (!params.contains("path") || !params.at("path").is_string()
+			|| params.at("path").get<string>().empty())
+		{
+			result["error"] = "non-empty disk image path required";
+			return server->PrepareResult(HTTP_BAD_REQUEST, token, result, NULL, 0);
+		}
+
+		string filePath = params.at("path").get<string>();
+		int device = debuggerApi->GetDefaultDiskDriveNumber();
+		if (params.contains("device"))
+		{
+			if (!params.at("device").is_number_integer())
+			{
+				result["error"] = "integer disk device required";
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, result, NULL, 0);
+			}
+			device = params.at("device").get<int>();
+		}
+		result["device"] = device;
+		result["path"] = filePath;
+
+		if (!SYS_FileExists(filePath.c_str()))
+		{
+			result["error"] = "disk image file not found";
+			return server->PrepareResult(HTTP_NOT_FOUND, token, result, NULL, 0);
+		}
+
+		if (!debuggerApi->AttachDriveDisk(filePath.c_str(), device))
+		{
+			result["error"] = "disk attach is not supported by this platform/device, or the image could not be attached";
+			return server->PrepareResult(HTTP_BAD_REQUEST, token, result, NULL, 0);
+		}
+
+		json ev;
+		ev["platform"] = debugInterface->GetPlatformNameEndpointString();
+		ev["device"] = device;
+		ev["path"] = filePath;
+		server->BroadcastEvent("media.attached", ev);
+
+		result["status"] = "attached";
+		result["autoRun"] = false;
+		return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 	});
 
 	sprintf(buf, "%s/warp/set", plat);
@@ -212,8 +359,17 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
 	{
 		int address = params.at("address").get<int>();
-		debuggerApi->MakeJmp(address);
-		return server->PrepareResult(HTTP_OK, token, json(), NULL, 0);
+		bool applied = debuggerApi->MakeJmp(address);
+		json result;
+		result["address"] = address;
+		result["applied"] = applied;
+		if (!applied)
+		{
+			// The PC change is queued but has not reached the CPU yet, so a step
+			// issued now would still execute at the old PC.
+			result["pendingPc"] = address;
+		}
+		return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 	});
 	
 	sprintf(buf, "%s/cpu/counters/read", plat);
@@ -225,6 +381,39 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		counters["instruction"] = debuggerApi->GetMainCpuInstructionCycleCounter();
 		counters["frame"] = debuggerApi->GetEmulationFrameNumber();
 		return server->PrepareResult(HTTP_OK, token, counters, NULL, 0);
+	});
+
+	sprintf(buf, "%s/cpu/memory/lastAccess", plat);
+	RegisterEndpoint(server, buf, plat, "memory", "Read last recorded CPU-address reader and writer without changing emulation",
+	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
+	{
+		if (!params.contains("address") || !params.at("address").is_number_integer()
+			|| params.at("address") < 0 || params.at("address") > 0xFFFF)
+		{
+			return server->PrepareResult(HTTP_BAD_REQUEST, token,
+				{{"error", "address must be an integer from 0 to 65535"}}, NULL, 0);
+		}
+		int address = params.at("address").get<int>();
+		CDebugInterfaceMutexGuard guard(debugInterface);
+		CDebugMemory *memory = debugInterface->symbols ? debugInterface->symbols->memory : NULL;
+		if (!memory)
+		{
+			return server->PrepareResult(HTTP_SERVICE_UNAVAILABLE, token,
+				{{"error", "CPU memory access tracking is unavailable"}}, NULL, 0);
+		}
+		CDebugMemoryCell *cell = memory->GetMemoryCell(address);
+		if (!cell)
+		{
+			return server->PrepareResult(HTTP_BAD_REQUEST, token,
+				{{"error", "address is outside the CPU memory marker map"}}, NULL, 0);
+		}
+
+		// No memory adapter reads: inspecting a record must not become a CPU read.
+		DebugMemoryCellLastAccess access = cell->GetLastAccess();
+		json result = {{"platform", debugInterface->GetPlatformNameEndpointString()},
+			{"address", address}, {"addressSpace", "cpu"},
+			{"read", MemoryAccessToJson(access.read)}, {"write", MemoryAccessToJson(access.write)}};
+		return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 	});
 
 	sprintf(buf, "%s/cpu/memory/writeBlock", plat);
@@ -253,12 +442,11 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 	RegisterEndpoint(server, buf, plat, "memory", "Read binary block from CPU-visible memory",
 	[this, server](const string token, json params, unsigned char* binaryData, int binaryDataSize) -> vector<char>*
 	{
-		int address = params.at("address").get<int>();
-		int size = params.at("size").get<int>();
-//		LOGD("cpu/memory/readBlock: address=%d size=%d", address, size);
-
 		CDataAdapter *dataAdapter = debuggerApi->GetDataAdapterMemoryWithIO();
-		if (address + size > dataAdapter->AdapterGetDataLength())
+		int address, size;
+		if (!params.contains("address") || !params.contains("size")
+			|| !DebuggerProtocol::ValidateMemoryReadRange(params.at("address"), params.at("size"),
+				dataAdapter->AdapterGetDataLength(), address, size))
 		{
 			return server->PrepareResult(HTTP_PAYLOAD_TOO_LARGE, token, json(), NULL, 0);
 		}
@@ -325,12 +513,11 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 	RegisterEndpoint(server, buf, plat, "memory", "Read binary block from direct RAM",
 	[this, server](const string token, json params, unsigned char* binaryData, int binaryDataSize) -> vector<char>*
 	{
-		int address = params.at("address").get<int>();
-		int size = params.at("size").get<int>();
-//		LOGD("readBlock: address=%d size=%d", address, size);
-
 		CDataAdapter *dataAdapter = debuggerApi->GetDataAdapterMemoryDirectRAM();
-		if (address + size > dataAdapter->AdapterGetDataLength())
+		int address, size;
+		if (!params.contains("address") || !params.contains("size")
+			|| !DebuggerProtocol::ValidateMemoryReadRange(params.at("address"), params.at("size"),
+				dataAdapter->AdapterGetDataLength(), address, size))
 		{
 			return server->PrepareResult(HTTP_PAYLOAD_TOO_LARGE, token, json(), NULL, 0);
 		}
@@ -715,24 +902,22 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 	RegisterEndpoint(server, buf, plat, "snapshot", "Save emulator snapshot as binary blob",
 	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
 	{
+		CByteBuffer *byteBuffer = new CByteBuffer();
+		bool success = debugInterface->SaveChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
+
+		if (success && byteBuffer->length > 0)
 		{
-			CDebugInterfaceMutexGuard lock(debugInterface);
-
-			CByteBuffer *byteBuffer = new CByteBuffer();
-			bool success = debugInterface->SaveChipsSnapshotSynced(byteBuffer);
-
-			if (success && byteBuffer->length > 0)
-			{
-				json result;
-				result["size"] = byteBuffer->length;
-				vector<char> *resp = server->PrepareResult(HTTP_OK, token, result, byteBuffer->data, byteBuffer->length);
-				delete byteBuffer;
-				return resp;
-			}
-
+			json result;
+			result["size"] = byteBuffer->length;
+			vector<char> *resp = server->PrepareResult(HTTP_OK, token, result, byteBuffer->data, byteBuffer->length);
 			delete byteBuffer;
-			return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+			return resp;
 		}
+
+		delete byteBuffer;
+		json err;
+		err["error"] = "snapshot save did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 	}, false, true);
 
 	// Snapshot load — accepts snapshot binary blob
@@ -745,21 +930,18 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 			return server->PrepareResult(HTTP_BAD_REQUEST, token, json(), NULL, 0);
 		}
 
-		bool success;
-		{
-			CDebugInterfaceMutexGuard lock(debugInterface);
-
-			CByteBuffer *byteBuffer = new CByteBuffer(binaryData, binaryDataSize);
-			success = debugInterface->LoadChipsSnapshotSynced(byteBuffer);
-			delete byteBuffer;
-		}
+		CByteBuffer *byteBuffer = new CByteBuffer(binaryData, binaryDataSize);
+		bool success = debugInterface->LoadChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
+		delete byteBuffer;
 
 		if (success)
 			return server->PrepareResult(HTTP_OK, token, json(), NULL, 0);
-		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+		json err;
+		err["error"] = "snapshot load did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 	}, true);
 
-	// Snapshot save to file — uses SaveChipsSnapshotSynced (synchronous) then writes to file
+	// Snapshot save to file — uses SaveChipsSnapshotAtCpuBoundary (CPU-boundary-synced) then writes to file
 	sprintf(buf, "%s/snapshot/saveFile", plat);
 	RegisterEndpoint(server, buf, plat, "snapshot", "Save emulator snapshot to a file path",
 	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
@@ -767,12 +949,14 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		string path = params.at("path").get<string>();
 
 		CByteBuffer *byteBuffer = new CByteBuffer();
-		bool success = debugInterface->SaveChipsSnapshotSynced(byteBuffer);
+		bool success = debugInterface->SaveChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
 
 		if (!success || byteBuffer->length == 0)
 		{
 			delete byteBuffer;
-			return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+			json err;
+			err["error"] = "snapshot save did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+			return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 		}
 
 		FILE *f = fopen(path.c_str(), "wb");
@@ -791,7 +975,7 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 	});
 
-	// Snapshot load from file — reads file then uses LoadChipsSnapshotSynced (synchronous)
+	// Snapshot load from file — reads file then uses LoadChipsSnapshotAtCpuBoundary (CPU-boundary-synced)
 	sprintf(buf, "%s/snapshot/loadFile", plat);
 	RegisterEndpoint(server, buf, plat, "snapshot", "Load emulator snapshot from a file path",
 	[this, server](const string token, json params, unsigned char *binaryData, int binaryDataSize) -> vector<char>*
@@ -818,7 +1002,7 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 
 		// CByteBuffer takes ownership of 'data' and frees it in its destructor
 		CByteBuffer *byteBuffer = new CByteBuffer(data, (int)fileSize);
-		bool success = debugInterface->LoadChipsSnapshotSynced(byteBuffer);
+		bool success = debugInterface->LoadChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
 		delete byteBuffer; // also frees 'data'
 
 		if (success)
@@ -828,7 +1012,9 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 			result["size"] = (long)fileSize;
 			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 		}
-		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+		json err;
+		err["error"] = "snapshot load did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 	});
 
 	// Quick snapshot save — saves to the standard quick-slot file (slot is 1-indexed, matching RetroDebugger UI)
@@ -857,12 +1043,14 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		path += fname;
 
 		CByteBuffer *byteBuffer = new CByteBuffer();
-		bool success = debugInterface->SaveChipsSnapshotSynced(byteBuffer);
+		bool success = debugInterface->SaveChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
 
 		if (!success || byteBuffer->length == 0)
 		{
 			delete byteBuffer;
-			return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+			json err;
+			err["error"] = "snapshot save did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+			return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 		}
 
 		FILE *f = fopen(path.c_str(), "wb");
@@ -926,7 +1114,7 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		fclose(f);
 
 		CByteBuffer *byteBuffer = new CByteBuffer(data, (int)fileSize);
-		bool success = debugInterface->LoadChipsSnapshotSynced(byteBuffer);
+		bool success = debugInterface->LoadChipsSnapshotAtCpuBoundary(byteBuffer, SNAPSHOT_BOUNDARY_TIMEOUT_MS);
 		delete byteBuffer;
 
 		if (success)
@@ -937,7 +1125,9 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 			result["size"] = (long)fileSize;
 			return server->PrepareResult(HTTP_OK, token, result, NULL, 0);
 		}
-		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, json(), NULL, 0);
+		json err;
+		err["error"] = "snapshot load did not complete at a CPU instruction boundary (emulator not running, or paused on Atari/NES?)";
+		return server->PrepareResult(HTTP_INTERNAL_SERVER_ERROR, token, err, NULL, 0);
 	});
 
 	// --- Input injection ---

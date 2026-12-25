@@ -15,6 +15,74 @@ using namespace nlohmann;
 
 static char sFailMsg[1024];
 
+static bool HasMemoryReadSchema(const json &tools)
+{
+	int matches = 0;
+	for (const auto &tool : tools)
+	{
+		if (tool.value("name", "") != "retro_memory_read") continue;
+		matches++;
+		const json &properties = tool.at("inputSchema").at("properties");
+		if (!properties.contains("memorySpace")) return false;
+		const json &space = properties.at("memorySpace");
+		if (space.value("type", "") != "string" || space.value("default", "") != "cpu"
+			|| space.at("enum") != json::array({"cpu", "ram"})) return false;
+	}
+	return matches == 1;
+}
+
+static bool HasDrivePauseSchema(const json &tools)
+{
+	int matches = 0;
+	for (const auto &tool : tools)
+	{
+		if (tool.value("name", "") != "retro_drive1541_pause") continue;
+		matches++;
+		const auto &schema = tool.at("inputSchema");
+		const auto &properties = schema.at("properties");
+		if (schema.at("additionalProperties") != false || schema.at("required") != json::array({"platform"})
+			|| properties.at("platform").at("enum") != json::array({"c64"})
+			|| properties.at("device").at("enum") != json::array({8})
+			|| properties.at("timeoutMs").at("minimum") != 0
+			|| properties.at("timeoutMs").at("maximum") != 5000) return false;
+	}
+	return matches == 1;
+}
+
+static bool HasDriveRunUntilSchema(const json &tools)
+{
+	int matches = 0;
+	for (const auto &tool : tools)
+	{
+		if (tool.value("name", "") != "retro_drive1541_run_until") continue;
+		matches++;
+		const auto &schema = tool.at("inputSchema");
+		const auto &properties = schema.at("properties");
+		if (schema.at("additionalProperties") != false || schema.at("required") != json::array({"platform", "address"})
+			|| properties.at("platform").at("enum") != json::array({"c64"})
+			|| properties.at("device").at("enum") != json::array({8})
+			|| properties.at("address").at("minimum") != 0 || properties.at("address").at("maximum") != 65535
+			|| properties.at("timeoutMs").at("minimum") != 1 || properties.at("timeoutMs").at("maximum") != 5000) return false;
+	}
+	return matches == 1;
+}
+
+static bool HasDriveStateSchema(const json &tools)
+{
+	int matches = 0;
+	for (const auto &tool : tools)
+	{
+		if (tool.value("name", "") != "retro_drive1541_state") continue;
+		matches++;
+		const auto &schema = tool.at("inputSchema");
+		const auto &properties = schema.at("properties");
+		if (schema.at("additionalProperties") != false || schema.at("required") != json::array({"platform"})
+			|| properties.size() != 2 || properties.at("platform").at("enum") != json::array({"c64"})
+			|| properties.at("device").at("enum") != json::array({8})) return false;
+	}
+	return matches == 1;
+}
+
 static bool WaitForBridgeState(CMCPBridgeClient *bridge, MCPBridgeState target, int timeoutMs)
 {
 	for (int elapsed = 0; elapsed < timeoutMs; elapsed += 50)
@@ -438,6 +506,11 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 		bool hasCpuStatus = false;
 		bool hasMemoryRead = false;
 		bool hasTransportDiag = false;
+		bool hasDiskAttach = false;
+		int directoryCount = 0;
+		bool hasMemoryLastAccess = false;
+		bool hasDosStatus = false;
+		int timelineCount = 0;
 		int toolCount = 0;
 		for (const auto &t : tools)
 		{
@@ -445,6 +518,11 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 			if (name == "retro_cpu_status") hasCpuStatus = true;
 			if (name == "retro_memory_read") hasMemoryRead = true;
 			if (name == "retro_transport_diagnostics") hasTransportDiag = true;
+			if (name == "retro_disk_attach") hasDiskAttach = true;
+			if (name == "retro_disk_directory") directoryCount++;
+			if (name == "retro_memory_last_access") hasMemoryLastAccess = true;
+			if (name == "retro_drive_dos_status") hasDosStatus = true;
+			if (name == "retro_timeline") timelineCount++;
 			toolCount++;
 		}
 
@@ -454,9 +532,9 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 			FinishTest(false, sFailMsg);
 			return;
 		}
-		if (!hasMemoryRead)
+		if (!hasMemoryRead || !HasMemoryReadSchema(tools))
 		{
-			sprintf(sFailMsg, "Test %d FAIL: missing retro_memory_read in connected tools", testNum);
+			sprintf(sFailMsg, "Test %d FAIL: missing or stale retro_memory_read schema in connected tools", testNum);
 			FinishTest(false, sFailMsg);
 			return;
 		}
@@ -467,13 +545,109 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 			return;
 		}
 
-		// Should be 44: 42 debugger + 2 bridge-local
-		if (toolCount != 44)
+		if (!hasDiskAttach)
 		{
-			sprintf(sFailMsg, "Test %d FAIL: expected 44 tools, got %d", testNum, toolCount);
+			sprintf(sFailMsg, "Test %d FAIL: missing retro_disk_attach in connected tools", testNum);
 			bridge.Stop();
 			FinishTest(false, sFailMsg);
 			return;
+		}
+
+		if (!hasMemoryLastAccess)
+		{
+			sprintf(sFailMsg, "Test %d FAIL: missing retro_memory_last_access in connected tools", testNum);
+			bridge.Stop();
+			FinishTest(false, sFailMsg);
+			return;
+		}
+
+		if (timelineCount != 1)
+		{
+			bridge.Stop();
+			FinishTest(false, "Connected tools must contain exactly one retro_timeline");
+			return;
+		}
+
+		if (!hasDosStatus)
+		{
+			bridge.Stop();
+			FinishTest(false, "Connected tools must contain retro_drive_dos_status");
+			return;
+		}
+
+		if (directoryCount != 1)
+		{
+			bridge.Stop();
+			FinishTest(false, "Connected tools must contain exactly one retro_disk_directory");
+			return;
+		}
+
+		if (!HasDrivePauseSchema(tools))
+		{
+			bridge.Stop(); FinishTest(false, "Missing, duplicated, or stale drive pause schema"); return;
+		}
+
+		if (!HasDriveRunUntilSchema(tools))
+		{
+			bridge.Stop(); FinishTest(false, "Missing, duplicated, or stale drive run-until schema"); return;
+		}
+
+		if (!HasDriveStateSchema(tools))
+		{
+			bridge.Stop(); FinishTest(false, "Missing, duplicated, or stale drive state schema"); return;
+		}
+
+		// Should be 54: 51 debugger + 3 bridge-local (directory, DOS status, drive pause, run-until, and state).
+		if (toolCount != 54)
+		{
+			sprintf(sFailMsg, "Test %d FAIL: expected 54 tools, got %d", testNum, toolCount);
+			bridge.Stop();
+			FinishTest(false, sFailMsg);
+			return;
+		}
+
+		// Exercise the new tool through the real WebSocket bridge and endpoint.
+		request["id"] = 2;
+		request["method"] = "tools/call";
+		request["params"] = {{"name", "retro_memory_last_access"},
+			{"arguments", {{"platform", "c64"}, {"address", 0x2345}}}};
+		response = server.HandleRequest(request);
+		if (!response.contains("result") || !response["result"].is_object() || response["result"].value("isError", false)
+			|| !response["result"].contains("content") || !response["result"]["content"].is_array()
+			|| response["result"]["content"].empty() || !response["result"]["content"][0].is_object()
+			|| !response["result"]["content"][0].contains("text") || !response["result"]["content"][0]["text"].is_string())
+		{
+			sprintf(sFailMsg, "Test %d FAIL: last-access bridge call failed", testNum);
+			bridge.Stop();
+			FinishTest(false, sFailMsg);
+			return;
+		}
+		json access = json::parse(response["result"]["content"][0].value("text", std::string()), nullptr, false);
+		if (!access.is_object() || access.value("platform", std::string()) != "c64"
+			|| access.value("address", -1) != 0x2345 || access.value("addressSpace", std::string()) != "cpu"
+			|| !access.contains("read") || !access.contains("write")
+			|| !access["read"].is_object() || !access["write"].is_object()
+			|| !access["read"].contains("available") || !access["write"].contains("available"))
+		{
+			sprintf(sFailMsg, "Test %d FAIL: invalid last-access bridge payload", testNum);
+			bridge.Stop();
+			FinishTest(false, sFailMsg);
+			return;
+		}
+
+		request["id"] = 3;
+		request["params"] = {{"name", "retro_timeline"}, {"arguments", {{"platform", "c64"}, {"action", "status"}}}};
+		response = server.HandleRequest(request);
+		if (!response.contains("result") || response["result"].value("isError", false)
+			|| !response["result"].contains("content") || response["result"]["content"].empty())
+		{
+			bridge.Stop(); FinishTest(false, "Timeline status bridge call failed"); return;
+		}
+		json timeline = json::parse(response["result"]["content"][0].value("text", std::string()), nullptr, false);
+		if (!timeline.is_object() || timeline.value("navigation", std::string()) != "native_frame"
+			|| timeline.value("completionReporting", std::string()) != "acceptance_only")
+		{
+			bridge.Stop(); FinishTest(false, "Timeline bridge acceptance-only contract changed"); return;
 		}
 
 		bridge.Stop();
@@ -524,10 +698,31 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 			json response = server.HandleRequest(request);
 			json tools = response["result"]["tools"];
 			int toolCount = (int)tools.size();
-			if (toolCount != 2)
+			if (toolCount != 3)
 			{
-				sprintf(sFailMsg, "Test %d FAIL: after disconnect expected 2 bridge-local tools, got %d",
+				sprintf(sFailMsg, "Test %d FAIL: after disconnect expected 3 bridge-local tools, got %d",
 						testNum, toolCount);
+				FinishTest(false, sFailMsg);
+				return;
+			}
+
+			// retro_shutdown has to survive the disconnect: shutting down an
+			// orphaned bridge is exactly what it is for.
+			bool hasShutdown = false;
+			for (const auto &t : tools)
+			{
+				if (t.value("name", std::string()) == "retro_shutdown")
+					hasShutdown = true;
+				if (t.value("name", std::string()) == "retro_memory_last_access")
+				{
+					sprintf(sFailMsg, "Test %d FAIL: debugger access tool survived disconnect", testNum);
+					FinishTest(false, sFailMsg);
+					return;
+				}
+			}
+			if (!hasShutdown)
+			{
+				sprintf(sFailMsg, "Test %d FAIL: retro_shutdown missing from disconnected tool list", testNum);
 				FinishTest(false, sFailMsg);
 				return;
 			}
@@ -556,13 +751,36 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 			json response = server.HandleRequest(request);
 			json tools = response["result"]["tools"];
 			int toolCount = (int)tools.size();
-			if (toolCount != 44)
+			if (toolCount != 54)
 			{
-				sprintf(sFailMsg, "Test %d FAIL: after reconnect expected 44 tools, got %d",
+				sprintf(sFailMsg, "Test %d FAIL: after reconnect expected 54 tools, got %d",
 						testNum, toolCount);
 				bridge2.Stop();
 				FinishTest(false, sFailMsg);
 				return;
+			}
+
+			if (!HasMemoryReadSchema(tools))
+			{
+				sprintf(sFailMsg, "Test %d FAIL: missing or stale memory read schema after reconnect", testNum);
+				bridge2.Stop();
+				FinishTest(false, sFailMsg);
+				return;
+			}
+
+			if (!HasDrivePauseSchema(tools))
+			{
+				bridge2.Stop(); FinishTest(false, "Missing, duplicated, or stale drive pause schema after reconnect"); return;
+			}
+
+			if (!HasDriveRunUntilSchema(tools))
+			{
+				bridge2.Stop(); FinishTest(false, "Missing, duplicated, or stale drive run-until schema after reconnect"); return;
+			}
+
+			if (!HasDriveStateSchema(tools))
+			{
+				bridge2.Stop(); FinishTest(false, "Missing, duplicated, or stale drive state schema after reconnect"); return;
 			}
 
 			// Check no duplicate names
@@ -578,6 +796,35 @@ void CTestMCPBridge::Run(ITestCallback *cb)
 					return;
 				}
 				names.insert(name);
+			}
+			if (!names.count("retro_timeline"))
+			{
+				bridge2.Stop(); FinishTest(false, "retro_timeline missing after reconnect"); return;
+			}
+			if (!names.count("retro_drive_dos_status"))
+			{
+				bridge2.Stop();
+				FinishTest(false, "retro_drive_dos_status missing after reconnect");
+				return;
+			}
+
+			if (!names.count("retro_memory_last_access"))
+			{
+				sprintf(sFailMsg, "Test %d FAIL: retro_memory_last_access missing after reconnect", testNum);
+				bridge2.Stop();
+				FinishTest(false, sFailMsg);
+				return;
+			}
+			if (!names.count("retro_disk_directory"))
+			{
+				bridge2.Stop(); FinishTest(false, "retro_disk_directory missing after reconnect"); return;
+			}
+			if (!names.count("retro_disk_attach"))
+			{
+				sprintf(sFailMsg, "Test %d FAIL: retro_disk_attach missing after reconnect", testNum);
+				bridge2.Stop();
+				FinishTest(false, sFailMsg);
+				return;
 			}
 		}
 

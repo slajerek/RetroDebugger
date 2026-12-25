@@ -608,7 +608,7 @@ int archdep_mkdir(const char *pathname, int mode)
 #endif
 }
 
-int archdep_stat(const char *file_name, unsigned int *len, unsigned int *isdir)
+int archdep_stat(const char *file_name, size_t *len, unsigned int *isdir)
 {
 	struct stat statbuf;
 	
@@ -837,4 +837,3 @@ void archdep_shutdown(void)
 //	SDL_Quit();
 	archdep_shutdown_extra();
 }
-

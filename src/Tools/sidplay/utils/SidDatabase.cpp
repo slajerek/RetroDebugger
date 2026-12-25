@@ -20,9 +20,9 @@
 #include <string.h>
 
 #include "SidDatabase.h"
-// See SidTuneMod.cpp for why the MD5 header is included via a platform guard:
-// "MD5.h" clashes case-insensitively with the VICE stub src/Emulators/vice/root/md5.h
-// on Windows, so qualify via "md5/MD5.h" there. Linux/macOS keep the bare form.
+// Same case-insensitive Windows collision as SidTuneMod.cpp: the VICE 3.10
+// stub src/Emulators/vice/root/md5.h shadows the bare "MD5.h" there, so the
+// real wrapper is reached via the md5/ include-root spelling.
 #ifdef _WIN32
 #include "md5/MD5.h"
 #else

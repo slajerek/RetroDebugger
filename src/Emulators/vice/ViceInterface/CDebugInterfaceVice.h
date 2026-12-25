@@ -90,6 +90,9 @@ public:
 	
 	virtual float GetEmulationFPS();
 	float numEmulationFPS;
+	std::atomic<bool> breakOnUnexecutedDrive1541Code;
+	virtual void SetBreakOnUnexecutedDrive1541Code(bool enabled) { breakOnUnexecutedDrive1541Code.store(enabled, std::memory_order_relaxed); }
+	virtual bool IsBreakOnUnexecutedDrive1541Code() const { return breakOnUnexecutedDrive1541Code.load(std::memory_order_relaxed); }
 
 	virtual void RunEmulationThread();
 	virtual void DoVSync();
@@ -147,6 +150,23 @@ public:
 	virtual void EmulatedMouseButtonLeft(bool isPressed);
 	virtual void EmulatedMouseButtonMiddle(bool isPressed);
 	virtual void EmulatedMouseButtonRight(bool isPressed);
+	virtual void EmulatedPointerSetDevice(int deviceType);
+	virtual void EmulatedPointerSetPort(int port);
+	virtual void EmulatedPointerSetPosition(int x, int y, bool onScreen);
+	virtual void EmulatedPointerButtonLeft(bool isPressed);
+	virtual void EmulatedPointerButtonRight(bool isPressed);
+	virtual bool IsEmulatedPointerEnabled();
+	virtual bool IsEmulatedLightPenEnabled();
+	void ApplyLightPenInput();
+
+	std::atomic<int> pointerDeviceType;
+	std::atomic<bool> pointerInputActive;
+	std::atomic<unsigned int> lightPenInputSequence;
+	std::atomic<int> lightPenX;
+	std::atomic<int> lightPenY;
+	std::atomic<bool> lightPenOnScreen;
+	std::atomic<bool> lightPenLeftPressed;
+	std::atomic<bool> lightPenRightPressed;
 
 	//
 	virtual int GetCpuPC();
@@ -159,7 +179,9 @@ public:
 	virtual void GetDrive1541State(C64StateDrive1541 *state);
 
 	virtual void InsertD64(CSlrString *path);
+	bool AttachDiskImage(CSlrString *path);
 	virtual void DetachDriveDisk();
+	virtual void DetachDriveDisk(int deviceNumber);
 
 	virtual bool GetSettingIsWarpSpeed();
 	virtual void SetSettingIsWarpSpeed(bool isWarpSpeed);
@@ -171,6 +193,9 @@ public:
 	virtual void GetSidTypes(std::vector<const char *> *sidTypes);
 	virtual void SetSidType(int sidType);
 	virtual void SetSidTypeAsync(int sidType);
+	virtual void SetUSBSIDSettings();
+	void SetUSBSIDSettingsAsync();
+	virtual bool GetUSBSIDInfo(int *numSids, int *pcbVersion);
 	
 	// samplingMethod: Fast=0, Interpolating=1, Resampling=2, Fast Resampling=3
 	virtual void SetSidSamplingMethod(int samplingMethod);
@@ -202,7 +227,7 @@ public:
 	virtual uint8 GetByteC64(uint16 addr);
 	virtual uint8 GetByteFromRamC64(uint16 addr);
 	virtual uint8 GetByteC64ForCycleState(uint16 addr, uint8 memory0001, uint8 exrom, uint8 game);
-	virtual void MakeJmpC64(uint16 addr);
+	virtual bool MakeJmpC64(uint16 addr);
 	virtual void MakeJmpNoResetC64(uint16 addr);
 	virtual void MakeJsrC64(uint16 addr);
 	
@@ -284,6 +309,7 @@ public:
 	// tape
 	virtual void AttachTape(CSlrString *filePath);
 	virtual void DetachTape();
+	void DetachTapeSynced();
 	virtual void DatasettePlay();
 	virtual void DatasetteStop();
 	virtual void DatasetteForward();
@@ -297,6 +323,7 @@ public:
 
 	virtual void AttachCartridge(CSlrString *filePath);
 	virtual void DetachCartridge();
+	void DetachCartridgeSynced();
 	virtual void CartridgeFreezeButtonPressed();
 	virtual void GetC64CartridgeState(C64StateCartridge *cartridgeState);
 
@@ -305,8 +332,23 @@ public:
 	// reu
 	virtual void SetReuEnabled(bool isEnabled);
 	virtual void SetReuSize(int reuSize);
+
+	// IDE64 (deviceNum is 1..4)
+	virtual void AttachIde64Cartridge(CSlrString *filePath);
+	virtual void DetachIde64Cartridge();
+	virtual void SetIde64Image(int deviceNum, const char *path);
+	virtual void SetIde64Version(int version);
+	virtual void SetIde64UsbServerEnabled(bool enabled);
+	virtual void SetIde64UsbServerAddress(const char *address);
+	virtual void SetIde64RtcSave(bool enabled);
+	virtual void SetIde64AutodetectSize(int deviceNum, bool enabled);
 	virtual bool LoadReu(char *filePath);
 	virtual bool SaveReu(char *filePath);
+
+	// Wait until the CPU thread has drained the queued interrupt tasks (for
+	// the running-machine paths that queue one): the setters model a
+	// synchronous contract, so callers may read the applied state right back.
+	virtual void WaitCpuDebugInterruptTasksApplied();
 
 	//
 	virtual void SetVicRegister(uint8 registerNum, uint8 value);
@@ -370,6 +412,7 @@ public:
 	bool isCodeMonitorOpened;
 	virtual CSlrString *GetCodeMonitorPrompt();
 	virtual bool ExecuteCodeMonitorCommand(CSlrString *commandStr);
+	void ApplyCodeMonitorExitRequest();
 	
 	// ROMs
 	virtual void ScanFolderForRoms(const char *folderPath);

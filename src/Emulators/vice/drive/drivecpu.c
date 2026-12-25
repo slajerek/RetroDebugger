@@ -368,6 +368,12 @@ inline static int interrupt_check_irq_delay(interrupt_cpu_status_t *cs,
 #define flag_z  (cpu->cpu_regs.z)
 #define flag_n  (cpu->cpu_regs.n)
 
+uint8 c64d_get_drivecpu_status_internal(drive_context_t *drv)
+{
+	/* N and Z are cached separately; reg_p alone is not a complete status byte. */
+	return MOS6510_REGS_GET_STATUS(&drv->cpu->cpu_regs);
+}
+
 void c64d_get_drivecpu_regs_internal(drive_context_t *drv, uint8 *a, uint8 *x, uint8 *y, uint8 *p, uint8 *sp, uint16 *pc)
 {
 	drivecpu_context_t *cpu = drv->cpu;
@@ -2586,6 +2592,11 @@ opcode.op.op8[0] = ((o) >> 16) & 0xff; \
 			}
 			//
 			
+			// One owned-target observation for device8, before this instruction fetch.
+			// Ordinary PC breakpoint evaluation below remains unchanged.
+			if (drv->mynumber == 0)
+				c64d_drive1541_control_boundary(reg_pc);
+
 			{
 				{
 				int _dm = c64d_debug_mode_get();
@@ -2594,6 +2605,8 @@ opcode.op.op8[0] = ((o) >> 16) & 0xff; \
 				{
 					// c64d check PC breakpoint after IRQ or trap
 					c64d_drive1541_check_pc_breakpoint(reg_pc);
+					if (drv->mynumber == 0)
+						c64d_drive1541_check_break_on_unexecuted_code(reg_pc);
 					viceCurrentDiskPC[0] = reg_pc;
 					c64d_debug_pause_check(0);
 				}
@@ -3679,7 +3692,8 @@ opcode.op.op8[0] = ((o) >> 16) & 0xff; \
 ///
 		
 		////
-		c64d_mark_drive1541_cell_execute(LAST_OPCODE_ADDR & 0xFFFF, LAST_OPCODE_INFO & 0xFF);
+		if (drv->mynumber == 0)
+			c64d_mark_drive1541_cell_execute(LAST_OPCODE_ADDR & 0xFFFF, LAST_OPCODE_INFO & 0xFF);
 		
 		
 		if (_c64d_new_drive_pc == -1)

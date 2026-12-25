@@ -20,6 +20,7 @@
 
 #include "CDiskImageD64.h"
 #include "CLayoutParameter.h"
+#include "MT_UiScale.h"
 
 extern "C" {
 struct disk_image_s;
@@ -42,7 +43,7 @@ CViewDrive1541Browser::CViewDrive1541Browser(const char *name, float posX, float
 	imGuiNoScrollbar = true;
 
 	font = viewC64->fontDefaultCBMShifted;
-	fontScale = 3;
+	fontScale = MT_UiScaled(3.0f);
 	fontHeight = font->GetCharHeight('@', fontScale);
 	hasManualFontScale = false;
 	AddLayoutParameter(new CLayoutParameterFloat("Font Scale", &fontScale));
@@ -224,7 +225,7 @@ void c64d_set_drive_half_track(int driveId, int halfTrack);
 void CViewDrive1541Browser::UpdateDriveDiskID()
 {
 	LOGD("CViewDrive1541FileD64::UpdateDriveDiskID, diskImage=%x", diskImage);
-	if (diskImage)
+	if (diskImage && diskImage->isDirectoryValid)
 	{
 		// set correct disk ID to let 1541 ROM not throw 29, 'disk id mismatch'
 		// see $F3F6 in 1541 ROM: http://unusedino.de/ec64/technical/misc/c1541/romlisting.html#FDD3
@@ -316,7 +317,10 @@ void CViewDrive1541Browser::Render()
 
 	if (diskImage->IsDiskAttached())
 	{
-		viewMenu->Render();
+		if (diskImage->isDirectoryValid)
+			viewMenu->Render();
+		else
+			font->BlitTextColor("DIRECTORY UNAVAILABLE", px, py, -1, fontScale, tr, tg, tb, 1);
 	}
 	// just leave empty
 //	else
@@ -584,7 +588,7 @@ void CViewDrive1541Browser::RefreshDiskImageMenu()
 	float menuHeightReduction = fontScale * 26.0f;
 	viewMenu = new CGuiViewMenu(posX+menuMarginX, posY+menuMarginTop, -1, sizeX-menuWidthReduction, sizeY-menuHeightReduction, this);
 	
-	if (diskImage->IsDiskAttached() == false)
+	if (diskImage->IsDiskAttached() == false || !diskImage->isDirectoryValid)
 	{
 		debugInterfaceVice->UnlockMutex();
 		guiMain->UnlockMutex();

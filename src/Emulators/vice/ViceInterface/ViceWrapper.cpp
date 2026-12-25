@@ -16,16 +16,22 @@ extern "C" {
 #include "cia.h"
 #include "maincpu.h"
 #include "snapshot.h"
+#ifdef HAVE_USBSID
+#include "usbsid.h"
+#endif
 #include "vicii-resources.h"
 }
 
 #include "CDebugInterfaceVice.h"
+#include "CDebuggerServerApi.h"
 #include "CAudioChannelVice.h"
 #include "VID_Main.h"
 #include "SND_Main.h"
 #include "SYS_Main.h"
 #include "SYS_Types.h"
 #include <atomic>
+#include <chrono>
+#include "CDrive1541Target.h"
 #include "C64SettingsStorage.h"
 #include "SYS_CommandLine.h"
 #include "CGuiMain.h"
@@ -40,11 +46,158 @@ extern "C" {
 #include "CDebugSymbolsSegmentDrive1541.h"
 #include "CDataAdapterViceDrive1541DiskContents.h"
 #include "CDebugMemory.h"
+#include "CDebugMemoryCell.h"
 #include "CDebugEventsHistory.h"
 #include "SND_SoundEngine.h"
 
 std::atomic<int> c64d_debug_mode{DEBUGGER_MODE_RUNNING};
 static int pauseRefreshDone = 0;  // Flag to ensure refresh happens only once when pausing
+
+// Admission for the new control calls only, not GUI or legacy API exclusion.
+static std::atomic_flag drive1541ControlBusy = ATOMIC_FLAG_INIT;
+
+int c64d_drive1541_try_begin_control(void)
+{
+	return !drive1541ControlBusy.test_and_set(std::memory_order_acquire);
+}
+
+void c64d_drive1541_end_control(void)
+{
+	drive1541ControlBusy.clear(std::memory_order_release);
+}
+
+class CDrive1541ControlGuard
+{
+public:
+	CDrive1541ControlGuard() : acquired(c64d_drive1541_try_begin_control() != 0) {}
+	~CDrive1541ControlGuard() { if (acquired) c64d_drive1541_end_control(); }
+	CDrive1541ControlGuard(const CDrive1541ControlGuard &) = delete;
+	CDrive1541ControlGuard &operator=(const CDrive1541ControlGuard &) = delete;
+	const bool acquired;
+};
+
+int c64d_drive1541_pause_outcome(int mode, int parked, int deadlineReached)
+{
+	if (mode == DEBUGGER_MODE_PAUSED && parked) return C64D_DRIVE_PAUSE_OBSERVED;
+	return deadlineReached ? C64D_DRIVE_PAUSE_TIMEOUT : C64D_DRIVE_PAUSE_PENDING;
+}
+
+int c64d_drive1541_pause(int timeoutMs, c64d_drive1541_pause_result_t *result)
+{
+	if (!result) return C64D_DRIVE_INVALID_ARGUMENT;
+	result->debugMode = c64d_debug_mode.load(std::memory_order_acquire);
+	result->parked = c64d_is_cpu_parked_in_pause_loop();
+	result->pauseRequested = 0;
+	if (timeoutMs < 0 || timeoutMs > 5000) return C64D_DRIVE_INVALID_ARGUMENT;
+	CDrive1541ControlGuard admission;
+	if (!admission.acquired) return C64D_DRIVE_CONTROL_BUSY;
+	if (!debugInterfaceVice) return C64D_DRIVE_UNAVAILABLE;
+	{
+		// Match existing endpoint locking for this brief precondition sample only.
+		CDebugInterfaceMutexGuard guard(debugInterfaceVice);
+		if (!debugInterfaceVice->isRunning || !c64d_is_drive1541_available()) return C64D_DRIVE_UNAVAILABLE;
+	}
+
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	if (result->debugMode != DEBUGGER_MODE_PAUSED || !result->parked)
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		result->pauseRequested = 1;
+	}
+	for (;;)
+	{
+		result->debugMode = c64d_debug_mode.load(std::memory_order_acquire);
+		result->parked = c64d_is_cpu_parked_in_pause_loop();
+		int outcome = c64d_drive1541_pause_outcome(result->debugMode, result->parked,
+			std::chrono::steady_clock::now() >= deadline);
+		if (outcome != C64D_DRIVE_PAUSE_PENDING) return outcome;
+		SYS_Sleep(1); // No debugger, snapshot, or I/O lock is held while waiting.
+	}
+}
+
+// Request-owned target: separate from every user/temporary breakpoint container.
+static CDrive1541Target drive1541Target;
+
+void c64d_drive1541_control_boundary(uint16 pc)
+{
+	drive1541Target.AtBoundary(pc, []() -> bool {
+		// Do not convert someone else's step/pause into this request's hit evidence.
+		if (c64d_debug_mode.load(std::memory_order_acquire) != DEBUGGER_MODE_RUNNING) return false;
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		return true;
+	});
+}
+
+extern "C" void c64d_get_drivecpu_regs(int driveNum, uint8 *a, uint8 *x, uint8 *y,
+	uint8 *p, uint8 *sp, uint16 *pc);
+
+int c64d_drive1541_run_until(int address, int timeoutMs, c64d_drive1541_run_result_t *result)
+{
+	if (!result) return C64D_DRIVE_INVALID_ARGUMENT;
+	*result = {};
+	result->initialPc = -1;
+	auto observePause = [&]() {
+		result->pause.debugMode = c64d_debug_mode.load(std::memory_order_acquire);
+		result->pause.parked = c64d_is_cpu_parked_in_pause_loop();
+	};
+	observePause();
+	if (address < 0 || address > 65535 || timeoutMs < 1 || timeoutMs > 5000) return C64D_DRIVE_INVALID_ARGUMENT;
+	CDrive1541ControlGuard admission;
+	if (!admission.acquired) return C64D_DRIVE_CONTROL_BUSY;
+	if (!debugInterfaceVice) return C64D_DRIVE_UNAVAILABLE;
+	{
+		CDebugInterfaceMutexGuard guard(debugInterfaceVice);
+		if (!debugInterfaceVice->isRunning || !c64d_is_drive1541_available()) return C64D_DRIVE_UNAVAILABLE;
+		observePause();
+		if (result->pause.debugMode != DEBUGGER_MODE_PAUSED || !result->pause.parked) return C64D_DRIVE_NOT_PAUSED;
+		uint8 a, x, y, p, sp;
+		uint16 pc;
+		c64d_get_drivecpu_regs(0, &a, &x, &y, &p, &sp, &pc);
+		result->initialPc = pc;
+	}
+	if (result->initialPc == address) return C64D_DRIVE_ALREADY_AT_TARGET;
+	observePause();
+	if (result->pause.debugMode != DEBUGGER_MODE_PAUSED || !result->pause.parked) return C64D_DRIVE_NOT_PAUSED;
+
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	result->requestId = drive1541Target.Arm((uint16)address);
+	struct CancelOnExit
+	{
+		uint64_t owner;
+		~CancelOnExit() { drive1541Target.Cancel(owner); }
+	} cleanup = {result->requestId};
+	debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_RUNNING);
+	result->resumed = 1;
+	for (;;)
+	{
+		observePause();
+		if ((result->pause.debugMode == DEBUGGER_MODE_PAUSED && result->pause.parked)
+			|| std::chrono::steady_clock::now() >= deadline) break;
+		SYS_Sleep(1); // No debugger, snapshot, I/O, or owned-target lock while waiting.
+	}
+
+	// Serialize disarming with an in-flight match; no stale owned pause after return.
+	const auto terminal = drive1541Target.Cancel(result->requestId);
+	if (terminal.requestId == result->requestId && terminal.hit)
+	{
+		result->ownedTargetHit = 1;
+		result->pause.pauseRequested = 1;
+		observePause();
+		return C64D_DRIVE_TARGET_OBSERVED;
+	}
+	observePause();
+	if (result->pause.debugMode == DEBUGGER_MODE_PAUSED && result->pause.parked)
+		return C64D_DRIVE_STOPPED_UNKNOWN;
+	// We resumed this request's run.  Request pause on expiry, without claiming an
+	// acknowledgment or extending the wait budget to force arbitrary core work out.
+	if (result->pause.debugMode != DEBUGGER_MODE_PAUSED)
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		result->pause.pauseRequested = 1;
+	}
+	observePause();
+	return C64D_DRIVE_RUN_TIMEOUT;
+}
 
 // Diagnostic: track who last changed c64d_debug_mode and detect unexpected transitions
 const char *c64d_debug_mode_last_setter = "init";
@@ -910,6 +1063,29 @@ void c64d_c64_check_pc_breakpoint(uint16 pc)
 	}
 }
 
+static bool c64d_unexecuted_code_snapshot_busy()
+{
+	CSnapshotsManager *snapshots = debugInterfaceVice->snapshotsManager;
+	return snapshots->IsFrameNavigationAwaitingStablePause()
+		|| snapshots->isPerformingSnapshotRestore
+		|| snapshots->IsExternalSnapshotRequestActive()
+		|| snapshots->IsSnapshotOperationInProgress();
+}
+
+void c64d_c64_check_break_on_unexecuted_code(uint16 pc)
+{
+	if (!debugInterfaceVice->IsBreakOnUnexecutedCode()
+		|| c64d_unexecuted_code_snapshot_busy())
+		return;
+
+	CDebugMemoryCell *cell = debugInterfaceVice->symbols->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		c64d_debug_mode_trace(DEBUGGER_MODE_PAUSED, "unexecuted-code");
+	}
+}
+
 void c64d_drive1541_check_pc_breakpoint(uint16 pc)
 {
 	// skip checking breakpoints when quick fast-forward/restoring snapshot
@@ -940,6 +1116,20 @@ void c64d_drive1541_check_pc_breakpoint(uint16 pc)
 		debugInterfaceVice->UnlockMutex();
 	}
 	
+}
+
+void c64d_drive1541_check_break_on_unexecuted_code(uint16 pc)
+{
+	if (!debugInterfaceVice->IsBreakOnUnexecutedDrive1541Code()
+		|| c64d_unexecuted_code_snapshot_busy())
+		return;
+
+	CDebugMemoryCell *cell = debugInterfaceVice->symbolsDrive1541->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+	{
+		debugInterfaceVice->SetDebugMode(DEBUGGER_MODE_PAUSED);
+		c64d_debug_mode_trace(DEBUGGER_MODE_PAUSED, "drive-unexecuted-code");
+	}
 }
 
 // copy of vic state registers for VIC Display
@@ -1564,6 +1754,28 @@ void c64d_c64_check_irqnmi_breakpoint()
 	}
 }
 
+// Set while the emulation thread is parked in the pause loop below, i.e. while it
+// holds no debugger locks and can service a debugger request (such as a deferred PC
+// change) on the next wake-up. MakeJmpC64 uses this to decide whether it may wait
+// for the request to be committed: when the CPU is NOT parked it is still on its way
+// to a pause point and may need a lock the calling thread is holding, so waiting
+// there could stall the caller for no reason.
+static std::atomic<int> c64d_cpu_parked_in_pause_loop(0);
+
+int c64d_is_cpu_parked_in_pause_loop(void)
+{
+	return c64d_cpu_parked_in_pause_loop.load(std::memory_order_acquire);
+}
+
+// Clears the parked flag on every exit path out of the pause loop, including the
+// early return taken while a snapshot restore is in progress.
+class CParkedInPauseLoopGuard
+{
+public:
+	CParkedInPauseLoopGuard()  { c64d_cpu_parked_in_pause_loop.store(1, std::memory_order_release); }
+	~CParkedInPauseLoopGuard() { c64d_cpu_parked_in_pause_loop.store(0, std::memory_order_release); }
+};
+
 void c64d_debug_pause_check(int allowRestore)
 {
 	if (allowRestore)
@@ -1579,14 +1791,28 @@ void c64d_debug_pause_check(int allowRestore)
 	}
 	else
 	{
-		if (c64d_is_performing_snapshot_restore())
+		// Target arrival clears the legacy restore flag before an interrupt may
+		// run.  Let that interrupt unwind to the main CPU's stable pause hook.
+		if (debugInterfaceVice->snapshotsManager->IsFrameNavigationAwaitingStablePause()
+			|| c64d_is_performing_snapshot_restore() || c64d_is_external_snapshot_request_active()
+			|| c64d_is_snapshot_operation_in_progress())
 			return;
 	}
 
 	// Use relaxed load for initial check - we're in emulation thread, no inter-thread visibility needed yet
 	int currentMode = c64d_debug_mode.load(std::memory_order_acquire);
+#ifdef HAVE_USBSID
+	if (currentMode != DEBUGGER_MODE_PAUSED)
+	{
+		// Covers leaving the pause loop through the snapshot restore return path.
+		usbsid_resume();
+	}
+#endif
 	if (currentMode == DEBUGGER_MODE_PAUSED)
 	{
+#ifdef HAVE_USBSID
+		usbsid_pause();
+#endif
 		LOGD("pause_check: entering pause loop (set by: %s, allowRestore=%d, clk=%d)",
 			 c64d_debug_mode_last_setter, allowRestore, (int)c64d_maincpu_clk);
 		// Only refresh once when entering pause mode, not on every pause check
@@ -1623,18 +1849,40 @@ void c64d_debug_pause_check(int allowRestore)
 			c64d_refresh_cia();
 		}
 
+		// Main CPU instruction-boundary pause only: restoration/imports and
+		// pause refresh have finished.  Never publish from drive/mid-cycle calls.
+		if (allowRestore)
+			debugInterfaceVice->snapshotsManager->NotifyFrameNavigationPaused();
+
 		{
+			CParkedInPauseLoopGuard parkedGuard;
 			std::unique_lock<std::mutex> lock(debugInterfaceVice->pauseMutex);
 			while (c64d_debug_mode.load(std::memory_order_acquire) == DEBUGGER_MODE_PAUSED)
 			{
-				// Use 16ms timeout (~60fps) to keep audio processing frequent while paused
+				// Use 16ms timeout (~60fps) to keep audio processing frequent while paused.
+				// The predicate also wakes on a debugger PC change requested while paused
+				// (MakeJmpC64) so it commits here, on the emulation thread, instead of only
+				// at the pause exit — this is what lets MakeJmpC64 report a committed jump.
 				bool signaled = debugInterfaceVice->pauseCV.wait_for(lock, std::chrono::milliseconds(16),
-					[]{ return c64d_debug_mode.load(std::memory_order_acquire) != DEBUGGER_MODE_PAUSED; });
+					[]{ return c64d_debug_mode.load(std::memory_order_acquire) != DEBUGGER_MODE_PAUSED
+							|| c64d_is_pc_change_pending(); });
+
+				if (signaled && c64d_debug_mode.load(std::memory_order_acquire) == DEBUGGER_MODE_PAUSED)
+				{
+					// Woken only to apply a pending debugger PC change; stay paused.
+					lock.unlock();
+					c64d_apply_pending_debugger_pc();
+					lock.lock();
+					continue;
+				}
 
 				if (!signaled)
 				{
 					// Timeout: process audio and handle snapshot/SID restore while paused
 					lock.unlock();
+
+					// Backstop in case the notify above was missed
+					c64d_apply_pending_debugger_pc();
 
 					if (allowRestore)
 					{
@@ -1642,7 +1890,9 @@ void c64d_debug_pause_check(int allowRestore)
 					}
 					else
 					{
-						if (c64d_is_performing_snapshot_restore())
+						if (debugInterfaceVice->snapshotsManager->IsFrameNavigationAwaitingStablePause()
+							|| c64d_is_performing_snapshot_restore() || c64d_is_external_snapshot_request_active()
+							|| c64d_is_snapshot_operation_in_progress())
 						{
 							if (debugInterfaceVice->ShouldProcessPausedVSync())
 							{
@@ -1658,6 +1908,10 @@ void c64d_debug_pause_check(int allowRestore)
 						debugInterfaceVice->sidDataToRestore = NULL;
 					}
 
+					// Also covers a restore consumed while already parked.  The
+					// pause mutex is still unlocked here, and imports are complete.
+					if (allowRestore)
+						debugInterfaceVice->snapshotsManager->NotifyFrameNavigationPaused();
 
 					if (debugInterfaceVice->ShouldProcessPausedVSync())
 					{
@@ -1674,6 +1928,9 @@ void c64d_debug_pause_check(int allowRestore)
 
 		// Reset flag when exiting pause mode
 		pauseRefreshDone = 0;
+#ifdef HAVE_USBSID
+		usbsid_resume();
+#endif
 		debugInterfaceVice->RefreshSync();
 		LOGD("pause_check: exited pause loop, mode now=%d (set by: %s, clk=%d)",
 			 c64d_debug_mode.load(std::memory_order_relaxed), c64d_debug_mode_last_setter, (int)c64d_maincpu_clk);
@@ -1687,6 +1944,20 @@ int c64d_is_performing_snapshot_restore()
 		return 1;
 	}
 	return 0;
+}
+
+int c64d_is_external_snapshot_request_active()
+{
+	return debugInterfaceVice->snapshotsManager->IsExternalSnapshotRequestActive() ? 1 : 0;
+}
+
+// True while a snapshot is being written or read by anyone -- not only through
+// PerformExternalSnapshotRequest(). The drive CPUs are run forward as part of
+// writing one and must unwind out of the pause loop rather than park, or the
+// thread doing the snapshot waits for an unpause only it could deliver.
+int c64d_is_snapshot_operation_in_progress()
+{
+	return debugInterfaceVice->snapshotsManager->IsSnapshotOperationInProgress() ? 1 : 0;
 }
 		
 // Fast C-level flag for the CPU hot loop — avoids C++ pointer dereferences per cycle.

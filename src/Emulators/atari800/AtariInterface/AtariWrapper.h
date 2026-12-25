@@ -22,6 +22,7 @@ void atrd_mark_atari_cell_read(uint16 addr);
 void atrd_mark_atari_cell_write(uint16 addr, uint8 value);
 void atrd_mark_atari_cell_execute(uint16 addr, uint8 opcode);
 void atrd_check_pc_breakpoint(uint16 pc);
+void atrd_check_break_on_unexecuted_code(uint16 pc);
 int atrd_debug_pause_check(int allowRestore);
 
 int atrd_is_performing_snapshot_restore();
@@ -32,6 +33,10 @@ void atrd_check_snapshot_interval();
 
 void atrd_async_load_snapshot(char *filePath);
 void atrd_async_save_snapshot(char *filePath);
+// 1 while a command is queued for the emulation thread to run at the next frame
+// boundary. The CPU register setters below deliberately queue nothing.
+int atrd_is_async_command_pending(void);
+
 void atrd_async_set_cpu_pc(int newPC);
 void atrd_async_set_reg_a(int newRegValue);
 void atrd_async_set_reg_x(int newRegValue);

@@ -81,6 +81,22 @@ extern int c64SettingsEmulationMaximumSpeed;
 extern bool c64SettingsFastBootKernalPatch;
 
 extern bool c64SettingsReuEnabled;
+
+// IDE64 (restored in the POSTLAUNCH block -- see C64SettingsStorage.cpp)
+extern CSlrString *c64SettingsIDE64RomPath;
+extern CSlrString *c64SettingsIDE64Image[4];
+extern int c64SettingsIDE64Version;				// 0=V3, 1=V4.1, 2=V4.2
+extern bool c64SettingsIDE64UsbServerEnabled;
+extern CSlrString *c64SettingsIDE64UsbServerAddress;
+extern bool c64SettingsIDE64RtcSave;
+extern bool c64SettingsIDE64AutodetectSize[4];
+
+// set from the command-line scan; suppress applying the stored value
+extern bool c64SettingsIDE64CliOverrideUsbServer;
+extern bool c64SettingsIDE64CliOverrideUsbAddress;
+extern bool c64SettingsIDE64CliOverrideVersion;
+extern bool c64SettingsIDE64CliOverrideImage[4];
+extern bool c64SettingsIDE64CliOverrideRom;
 extern int c64SettingsReuSize;
 
 extern uint8 c64SettingsSIDEngineModel;
@@ -88,6 +104,13 @@ extern uint8 c64SettingsRESIDSamplingMethod;
 extern bool c64SettingsRESIDEmulateFilters;
 extern int c64SettingsRESIDPassBand;
 extern int c64SettingsRESIDFilterBias;
+
+// USBSID-Pico SID engine
+extern int c64SettingsUSBSIDReadMode;		// 0=cycled writes (threaded), 1=read mode
+extern int c64SettingsUSBSIDAudioMode;		// 0=mono, 1=stereo (PCB v1.3)
+extern int c64SettingsUSBSIDBufferSize;
+extern int c64SettingsUSBSIDDiffSize;
+extern bool c64SettingsUSBSIDMuteOnPause;
 
 extern uint8 c64SettingsSIDStereo;			// "SidStereo" 0=none, 1=stereo, 2=triple
 extern uint16 c64SettingsSIDStereoAddress;	// "SidStereoAddressStart"
@@ -144,10 +167,37 @@ extern bool c64SettingsShowPositionsInHex;
 extern u8 c64SettingsSelectedJoystick1;
 extern u8 c64SettingsSelectedJoystick2;
 
+enum C64PointerDeviceType
+{
+	C64_POINTER_NONE = 0,
+	C64_POINTER_MOUSE_1351,
+	C64_POINTER_MOUSE_NEOS,
+	C64_POINTER_MOUSE_AMIGA,
+	C64_POINTER_MOUSE_PADDLES,
+	C64_POINTER_MOUSE_CX22,
+	C64_POINTER_MOUSE_ST,
+	C64_POINTER_MOUSE_SMART,
+	C64_POINTER_MOUSE_MICROMYS,
+	C64_POINTER_MOUSE_KOALAPAD,
+	C64_POINTER_LIGHTPEN_UP,
+	C64_POINTER_LIGHTPEN_LEFT,
+	C64_POINTER_LIGHTPEN_DATEL,
+	C64_POINTER_LIGHTGUN_MAGNUM,
+	C64_POINTER_LIGHTGUN_STACK,
+	C64_POINTER_LIGHTPEN_INKWELL,
+	C64_POINTER_DEVICE_COUNT
+};
+
+bool C64PointerDeviceIsMouse(int deviceType);
+bool C64PointerDeviceIsLightPen(int deviceType);
+int C64ResolvePointerDeviceSettings(bool pointerDeviceWasLoaded, int pointerDevice,
+									bool legacyMouseEnabled, int legacyMouseType, u8 *port);
+
 extern bool c64SettingsEmulatedMouseCursorAutoHide;
 extern bool c64SettingsEmulatedMouseC64Enabled;
 extern int c64SettingsEmulatedMouseC64Type;
 extern u8 c64SettingsEmulatedMouseC64Port;
+extern int c64SettingsC64PointerDevice;
 
 // startup
 extern int c64SettingsWaitOnStartup;

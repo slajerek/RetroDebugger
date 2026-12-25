@@ -24,6 +24,7 @@ CDebugInterface::CDebugInterface(CViewC64 *viewC64)
 
 	isDebugOn = true;
 	hasPendingCpuDebugInterruptTasks = false;
+	breakOnUnexecutedCode.store(false, std::memory_order_relaxed);
 	
 	isRunning = false;
 	isSelected = false;
@@ -366,6 +367,24 @@ bool CDebugInterface::LoadDiskDataSnapshotSynced(CByteBuffer *byteBuffer)
 bool CDebugInterface::SaveDiskDataSnapshotSynced(CByteBuffer *byteBuffer)
 {
 	return false;
+}
+
+bool CDebugInterface::LoadChipsSnapshotAtCpuBoundary(CByteBuffer *byteBuffer, u32 timeoutMs)
+{
+	if (snapshotsManager == NULL)
+		return false;
+
+	return snapshotsManager->PerformExternalSnapshotRequest(
+		CSnapshotsManager::EXTERNAL_SNAPSHOT_REQUEST_LOAD, byteBuffer, timeoutMs);
+}
+
+bool CDebugInterface::SaveChipsSnapshotAtCpuBoundary(CByteBuffer *byteBuffer, u32 timeoutMs)
+{
+	if (snapshotsManager == NULL)
+		return false;
+
+	return snapshotsManager->PerformExternalSnapshotRequest(
+		CSnapshotsManager::EXTERNAL_SNAPSHOT_REQUEST_SAVE, byteBuffer, timeoutMs);
 }
 
 bool CDebugInterface::IsDriveDirtyForSnapshot()
@@ -746,7 +765,15 @@ void CDebugInterface::ExecuteVSyncTasks()
 void CDebugInterface::AddCpuDebugInterruptTask(CDebugInterfaceTask *task)
 {
 	this->LockTasksMutex();
-	cpuDebugInterruptTasks.push_back(task);
+	try
+	{
+		cpuDebugInterruptTasks.push_back(task);
+	}
+	catch (...)
+	{
+		this->UnlockTasksMutex();
+		throw;
+	}
 	hasPendingCpuDebugInterruptTasks.store(true, std::memory_order_release);
 	this->UnlockTasksMutex();
 }

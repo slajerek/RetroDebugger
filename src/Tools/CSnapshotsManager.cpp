@@ -10,6 +10,7 @@
 #include "CSlrFileZlib.h"
 
 #include "M_Circlebuf.h"
+#include <chrono>
 
 // TODO: rewriting map frame snapshot...  (?)
 // DONE?: attach regular snapshots -> clear rewind data
@@ -256,7 +257,16 @@ CSnapshotsManager::CSnapshotsManager(CDebugInterface *debugInterface)
 	isStoreInputEventsEnabled = false;
 	isReplayInputEventsEnabled = false;
 	lastReplayedCycle = 0;
-	
+
+	externalSnapshotRequestType = EXTERNAL_SNAPSHOT_REQUEST_NONE;
+	externalSnapshotBuffer = NULL;
+	externalSnapshotInProgress = false;
+	snapshotOperationDepth = 0;
+	externalSnapshotCompleted = false;
+	externalSnapshotResult = false;
+	externalSnapshotRequestSeq = 0;
+	externalSnapshotPendingSeq = 0;
+	externalSnapshotCompletedSeq = 0;
 
 	LOGD("CSnapshotsManager::CSnapshotsManager: snapshotsIntervalInFrames=%d snapshotsLimit=%d",
 		 c64SettingsSnapshotsIntervalNumFrames, c64SettingsSnapshotsLimit);
@@ -274,6 +284,7 @@ void CSnapshotsManager::ResetLastStoredFrameCounter()
 void CSnapshotsManager::CancelRestore()
 {
 	LockMutex();
+	frameNavigationCompletion.Cancel("cancelled");
 	snapshotToRestore = NULL;
 	isPerformingSnapshotRestore = false;
 	pauseNumFrame = -1;
@@ -304,6 +315,8 @@ bool CSnapshotsManager::CheckSnapshotInterval()
 	if (pauseNumFrame == currentFrame)
 	{
 		LOGD("CSnapshotsManager::CheckSnapshotInterval: pauseNumFrame == currentFrame");
+		// Recognition alone is not completion: registers still need importing.
+		frameNavigationCompletion.TargetReached(currentFrame);
 		debugInterface->SetDebugMode(DEBUGGER_MODE_PAUSED);
 		pauseNumFrame = -1;
 		skipFrameRender = false;
@@ -405,6 +418,7 @@ void CSnapshotsManager::RestoreSnapshot(CStoredChipsSnapshot *snapshot)
 	LOGS("CSnapshotsManager::RestoreSnapshot (set snapshotToRestore only)");
 	this->LockMutex();
 
+	frameNavigationCompletion.Cancel("superseded");
 	snapshotToRestore = snapshot;
 	
 	this->UnlockMutex();
@@ -447,6 +461,73 @@ bool CSnapshotsManager::CheckMainCpuCycle()
 	return false;
 }
 
+bool CSnapshotsManager::PerformExternalSnapshotRequest(int requestType, CByteBuffer *buffer, u32 timeoutMs)
+{
+	if (buffer == NULL
+		|| (requestType != EXTERNAL_SNAPSHOT_REQUEST_LOAD && requestType != EXTERNAL_SNAPSHOT_REQUEST_SAVE))
+	{
+		LOGError("CSnapshotsManager::PerformExternalSnapshotRequest: invalid arguments (buffer=%p requestType=%d)", buffer, requestType);
+		return false;
+	}
+
+	// one external request at a time
+	std::lock_guard<std::mutex> serialize(externalSnapshotRequestSerializeMutex);
+
+	if (!debugInterface->isRunning)
+	{
+		LOGError("CSnapshotsManager::PerformExternalSnapshotRequest: emulation thread not running");
+		return false;
+	}
+
+	u64 mySeq;
+	{
+		std::lock_guard<std::mutex> lk(externalSnapshotSignalMutex);
+		externalSnapshotCompleted = false;
+		externalSnapshotResult = false;
+		mySeq = ++externalSnapshotRequestSeq;
+	}
+
+	this->LockMutex();
+	if (requestType == EXTERNAL_SNAPSHOT_REQUEST_LOAD)
+		frameNavigationCompletion.Cancel("snapshot_load");
+	externalSnapshotRequestType = requestType;
+	externalSnapshotBuffer = buffer;
+	externalSnapshotPendingSeq = mySeq;
+	this->UnlockMutex();
+
+	std::unique_lock<std::mutex> lk(externalSnapshotSignalMutex);
+	bool done = externalSnapshotSignalCV.wait_for(lk, std::chrono::milliseconds(timeoutMs),
+					[this, mySeq]{ return externalSnapshotCompleted && externalSnapshotCompletedSeq == mySeq; });
+	lk.unlock();
+
+	if (!done)
+	{
+		// timeout — cancel the request if it is still pending
+		this->LockMutex();
+		if (externalSnapshotRequestType != EXTERNAL_SNAPSHOT_REQUEST_NONE)
+		{
+			externalSnapshotRequestType = EXTERNAL_SNAPSHOT_REQUEST_NONE;
+			externalSnapshotBuffer = NULL;
+			this->UnlockMutex();
+			LOGError("CSnapshotsManager::PerformExternalSnapshotRequest: timeout waiting for CPU instruction boundary");
+			return false;
+		}
+		this->UnlockMutex();
+
+		// consumed between the timeout and the cancel — the operation is in
+		// progress on the emulation thread; wait (bounded) for it to complete
+		std::unique_lock<std::mutex> lk2(externalSnapshotSignalMutex);
+		if (!externalSnapshotSignalCV.wait_for(lk2, std::chrono::milliseconds(30000),
+				[this, mySeq]{ return externalSnapshotCompleted && externalSnapshotCompletedSeq == mySeq; }))
+		{
+			LOGError("CSnapshotsManager::PerformExternalSnapshotRequest: in-progress operation never completed");
+			return false;
+		}
+	}
+
+	return externalSnapshotResult;
+}
+
 extern "C" {
 	void c64d_reset_sound_clk();
 }
@@ -464,7 +545,8 @@ bool CSnapshotsManager::CheckSnapshotRestore()
 		
 		gSoundEngine->LockMutex("CSnapshotsManager::CheckSnapshotRestore: restore snapshot");
 
-		// restore disk
+		// Missing disk state must not produce a successful completion observation.
+		bool diskRestored = false;
 		CStoredDiskSnapshot *diskSnapshot = snapshotToRestore->diskSnapshot;
 		
 		// TODO: note, we *must* always have a disk snapshot. if disk snapshot is NULL that means there's a bug in storing code.
@@ -474,14 +556,15 @@ bool CSnapshotsManager::CheckSnapshotRestore()
 		if (diskSnapshot != NULL)
 		{
 			LOGS("!!!!!!!!!!!!!!!!!!!!!!!!     -> diskSnapshot frame=%d", diskSnapshot->frame);
-			debugInterface->LoadDiskDataSnapshotSynced(diskSnapshot->byteBuffer);
+			diskRestored = debugInterface->LoadDiskDataSnapshotSynced(diskSnapshot->byteBuffer);
 			
 			// make all following chips snapshots use this diskSnapshot
 			currentDiskSnapshot = diskSnapshot;
 		}
 				
 		// restore chips
-		debugInterface->LoadChipsSnapshotSynced(snapshotToRestore->byteBuffer);
+		bool chipsRestored = debugInterface->LoadChipsSnapshotSynced(snapshotToRestore->byteBuffer);
+		frameNavigationCompletion.Restored(diskRestored && chipsRestored);
 
 		// clear all history events after restored cycle (mem write history, execute history)
 		debugInterface->symbols->memory->ClearEventsAfterCycle(snapshotToRestore->cycle);
@@ -511,9 +594,166 @@ bool CSnapshotsManager::CheckSnapshotRestore()
 		return true;
 	}
 	
-//	LOGD("CSnapshotsManager::CheckSnapshotRestore: UnlockMutex (2)");
+	if (externalSnapshotRequestType != EXTERNAL_SNAPSHOT_REQUEST_NONE)
+	{
+		// consumes the request and unlocks the manager mutex
+		return ConsumeExternalSnapshotRequestUnlocks();
+	}
+
 	this->UnlockMutex();
 	return false;
+}
+
+// Called by CheckSnapshotRestore() on the emulation thread at a CPU instruction
+// boundary, with the manager mutex HELD and no timeline restore pending.
+// UNLOCKS the manager mutex before returning.
+bool CSnapshotsManager::ConsumeExternalSnapshotRequestUnlocks()
+{
+	int requestType = externalSnapshotRequestType;
+	CByteBuffer *buffer = externalSnapshotBuffer;
+	u64 requestSeq = externalSnapshotPendingSeq;
+	externalSnapshotRequestType = EXTERNAL_SNAPSHOT_REQUEST_NONE;
+	externalSnapshotBuffer = NULL;
+
+	// Let paused emulation-thread pause loops (main CPU and drive CPUs, which
+	// share c64d_debug_pause_check) unwind to this instruction boundary
+	// instead of parking, via IsExternalSnapshotRequestActive() — mirrors the
+	// contract the timeline restore gets from isPerformingSnapshotRestore,
+	// but as a dedicated flag: isPerformingSnapshotRestore's getter has
+	// LOGError/forced-resume side effects we must not trigger here.
+	externalSnapshotInProgress = true;
+
+	gSoundEngine->LockMutex("CSnapshotsManager::ConsumeExternalSnapshotRequest");
+
+	bool result;
+	if (requestType == EXTERNAL_SNAPSHOT_REQUEST_LOAD)
+	{
+		result = debugInterface->LoadChipsSnapshotSynced(buffer);
+		c64d_reset_sound_clk();
+	}
+	else
+	{
+		result = debugInterface->SaveChipsSnapshotSynced(buffer);
+	}
+
+	gSoundEngine->UnlockMutex("CSnapshotsManager::ConsumeExternalSnapshotRequest");
+
+	externalSnapshotInProgress = false;
+
+	this->UnlockMutex();
+
+	bool loadPerformed = (requestType == EXTERNAL_SNAPSHOT_REQUEST_LOAD && result);
+
+	if (loadPerformed)
+	{
+		// An external full-state jump invalidates recorded history — same
+		// semantics as the GUI full-snapshot load (load_snapshot_trap in
+		// CDebugInterfaceVice.cpp). Must run WITHOUT the manager mutex held:
+		// ClearSnapshotsHistory re-locks it. ClearHistory is proven safe on
+		// the emulation thread (load_snapshot_trap calls it there today).
+		debugInterface->ClearHistory();
+		debugInterface->mainCpuStack.Clear();
+		debugInterface->RefreshScreenNoCallback();
+	}
+
+	{
+		std::lock_guard<std::mutex> lk(externalSnapshotSignalMutex);
+		externalSnapshotResult = result;
+		externalSnapshotCompletedSeq = requestSeq;
+		externalSnapshotCompleted = true;
+	}
+	externalSnapshotSignalCV.notify_all();
+
+	// true → the CPU loop re-imports registers (IMPORT_REGISTERS in
+	// c64d_check_cpu_snapshot_manager_restore / UPDATE_LOCAL_REGS on Atari).
+	// A save must NOT trigger the restore-import path.
+	return loadPerformed;
+}
+
+TimelineNavigation::Status CSnapshotsManager::FrameNavigationStatusLocked()
+{
+	TimelineNavigation::Status status;
+	status.supported = debugInterface->GetEmulatorType() == EMULATOR_TYPE_C64_VICE;
+	status.running = debugInterface->isRunning;
+	status.paused = debugInterface->GetDebugMode() == DEBUGGER_MODE_PAUSED;
+	// Do not call IsPerformingSnapshotRestore(): that legacy query can resume.
+	status.busy = snapshotToRestore != NULL || isPerformingSnapshotRestore
+		|| IsExternalSnapshotRequestActive() || IsSnapshotOperationInProgress();
+	status.snapshots = chipSnapshotsByFrame.size();
+	if (!chipSnapshotsByFrame.empty())
+	{
+		status.oldestFrame = chipSnapshotsByFrame.begin()->first;
+		status.newestFrame = chipSnapshotsByFrame.rbegin()->first;
+	}
+	return status;
+}
+
+TimelineNavigation::Status CSnapshotsManager::GetFrameNavigationStatus()
+{
+	// Settings use the interface mutex.  Release it before taking the manager
+	// mutex; this is not a transaction across UI settings and history updates.
+	debugInterface->LockMutex();
+	bool recording = c64SettingsSnapshotsRecordIsActive;
+	int interval = c64SettingsSnapshotsIntervalNumFrames;
+	int limit = c64SettingsSnapshotsLimit;
+	debugInterface->UnlockMutex();
+	LockMutex();
+	TimelineNavigation::Status status = FrameNavigationStatusLocked();
+	UnlockMutex();
+	status.recording = recording;
+	status.intervalFrames = interval;
+	status.retention = limit;
+	return status;
+}
+
+TimelineNavigation::Result CSnapshotsManager::RequestFrameNavigation(int frame, uint64_t *requestId)
+{
+	if (requestId) *requestId = 0;
+	LockMutex();
+	TimelineNavigation::Result result;
+	const char *refusal = TimelineNavigation::FrameRefusal(FrameNavigationStatusLocked(), frame);
+	if (refusal)
+		result.reason = refusal;
+	else
+	{
+		// The existing recursive manager lock already nests in
+		// RestoreSnapshotByFrame -> GetFramesLimits.  Keep admission and queueing
+		// under that same lock; never restore chips on this calling thread.
+		result.accepted = RestoreSnapshotByFrame(frame, -1, DEBUGGER_MODE_PAUSED);
+		result.reason = result.accepted ? nullptr : "not_queued";
+		// Still under the manager lock: the CPU cannot consume this restore
+		// until its observation has been armed.  Legacy callers retain no ID.
+		if (result.accepted && requestId)
+			*requestId = frameNavigationCompletion.Begin(frame);
+	}
+	UnlockMutex();
+	return result;
+}
+
+TimelineNavigation::Observation CSnapshotsManager::WaitForFrameNavigation(uint64_t requestId, int waitMs)
+{
+	// Deliberately no manager, interface, sound, GUI, or pause lock held.
+	return frameNavigationCompletion.Wait(requestId, waitMs);
+}
+
+void CSnapshotsManager::InvalidateFrameNavigation(const char *reason)
+{
+	LockMutex();
+	frameNavigationCompletion.Cancel(reason);
+	UnlockMutex();
+}
+
+void CSnapshotsManager::NotifyFrameNavigationPaused()
+{
+	LockMutex();
+	if (debugInterface->GetDebugMode() == DEBUGGER_MODE_PAUSED)
+	{
+		bool busy = snapshotToRestore != NULL || isPerformingSnapshotRestore
+			|| IsExternalSnapshotRequestActive() || IsSnapshotOperationInProgress();
+		frameNavigationCompletion.Paused(busy, debugInterface->GetEmulationFrameNumber(),
+			debugInterface->GetMainCpuCycleCounter());
+	}
+	UnlockMutex();
 }
 
 // @returns false=snapshot was not found, not possible to restore. cycleNum is optional, if -1 only frame will be searched.
@@ -595,6 +835,7 @@ bool CSnapshotsManager::RestoreSnapshotByFrame(int frame, long cycleNum, u8 targ
 	if (nearestChipSnapshot != NULL)
 	{
 		LOGS(".... found snapshot frame %d", nearestChipSnapshot->frame);
+		frameNavigationCompletion.Cancel("superseded");
 		snapshotToRestore = nearestChipSnapshot;
 
 		// Reset replay marker so input events after this snapshot's cycle
@@ -1177,6 +1418,7 @@ void CSnapshotsManager::ClearSnapshotsHistory()
 	
 	this->LockMutex();
 //	LOGD("CSnapshotsManager::ClearSnapshotsHistory: locked");
+	frameNavigationCompletion.Cancel("history_cleared");
 	
 	snapshotToRestore = NULL;
 	currentDiskSnapshot = NULL;
