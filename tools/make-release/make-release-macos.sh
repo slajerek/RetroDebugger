@@ -39,6 +39,9 @@ RELEASE_DIR="$STAGE/$RELEASE_NAME"
 rd_copy_common "$ROOT" "$RELEASE_DIR"   # no icons folder on macOS
 
 echo "==> [2/5] Building RetroDebugger (clean)"
+# Release packages are universal (arm64 + x86_64). The projects build only the
+# active architecture, which keeps development builds fast.
+export MTENGINE_XCODE_ARGS="${MTENGINE_XCODE_ARGS:-} ONLY_ACTIVE_ARCH=NO"
 chmod +x "$ROOT/build-macos.sh"
 # --clean: the stub+driver default is INCREMENTAL now (Phase 4); a release
 # keeps the from-scratch guarantee explicitly.
@@ -51,6 +54,11 @@ APP="$ROOT/build-macos/Build/Products/Release/Retro Debugger.app"
 [ -d "$APP" ] || { echo "ERROR: app bundle not found at $APP" >&2; exit 1; }
 ditto "$APP" "$RELEASE_DIR/Retro Debugger.app"
 STAGED_APP="$RELEASE_DIR/Retro Debugger.app"
+APP_ARCHS="$(lipo -archs "$STAGED_APP/Contents/MacOS/Retro Debugger")"
+case "$APP_ARCHS" in
+  *x86_64*arm64*|*arm64*x86_64*) echo "==> Architectures: $APP_ARCHS" ;;
+  *) echo "ERROR: expected a universal app, got: $APP_ARCHS" >&2; exit 1 ;;
+esac
 
 # --- signing ---
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then

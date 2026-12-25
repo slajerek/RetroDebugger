@@ -24,6 +24,10 @@ env:
   # the moment MTENGINE_REF is set to a SHA to freeze an engine for a release:
   # then a checkout that does not match the pin must fail the run, not warn.
   MTENGINE_PIN_STRICT: '1'
+  # The packaging scripts default to `unstable`, and what they pass overrides
+  # the default in src/C64D_Version.h. Builds of master/main are the stable
+  # release packages; devel (via unstable.yml) and pull requests are not.
+  RD_RELEASE_CHANNEL: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && 'stable' || 'unstable' }}
   # GCC 14 promotes incompatible pointer assignments in the engine's legacy
   # bundled minizip C89 source to errors. Keep the app matrix on GCC 13 until
   # that external source is updated in MTEngineSDL.
