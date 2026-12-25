@@ -71,6 +71,7 @@
 #include "drive-sound.h"
 #include "p64.h"
 #include "monitor.h"
+#include "ViceWrapper.h"
 
 static int drive_init_was_called = 0;
 
@@ -801,6 +802,12 @@ int drive_num_leds(unsigned int dnr)
 
 void drive_cpu_execute_one(drive_context_t *drv, CLOCK clk_value)
 {
+    /* c64d: a monitor command runs on the UI thread, only the emulation thread
+       may run the drive CPU */
+    if (c64d_is_monitor_command_thread()) {
+        return;
+    }
+
     if (drv->type == DRIVE_TYPE_2000 || drv->type == DRIVE_TYPE_4000) {
         drivecpu65c02_execute(drv, clk_value);
     } else {

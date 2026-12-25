@@ -3911,8 +3911,11 @@ bool CDebugInterfaceVice::ExecuteCodeMonitorCommand(CSlrString *commandStr)
 //	}
 //	else
 	{
+		// reading I/O (the i command, m dd00, ...) must not run the drive CPU here
+		c64d_set_monitor_command_thread(1);
 		int exit_mon = monitor_process(monitorCmdStr);
 		mon_buffer_flush();
+		c64d_set_monitor_command_thread(0);
 		LOGD("exit_mon=%d", exit_mon);
 	}
 

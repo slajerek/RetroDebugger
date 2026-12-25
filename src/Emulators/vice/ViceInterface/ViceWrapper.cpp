@@ -1776,6 +1776,23 @@ public:
 	~CParkedInPauseLoopGuard() { c64d_cpu_parked_in_pause_loop.store(0, std::memory_order_release); }
 };
 
+// Set on the thread that is executing a VICE monitor command. The debugger console
+// runs those on the UI thread, where the drive CPU must never be run forward: the
+// emulation thread owns it, and while the debugger is paused the drive CPU loop
+// parks in c64d_debug_pause_check() below, waiting for an unpause that only the
+// UI thread could deliver. See drive_cpu_execute_one().
+static thread_local int c64d_monitor_command_thread = 0;
+
+int c64d_is_monitor_command_thread(void)
+{
+	return c64d_monitor_command_thread;
+}
+
+void c64d_set_monitor_command_thread(int isActive)
+{
+	c64d_monitor_command_thread = isActive;
+}
+
 void c64d_debug_pause_check(int allowRestore)
 {
 	if (allowRestore)
