@@ -9,8 +9,6 @@ starting from the first public releases lives in
 Everything that changed since 1.0.0. The 1.0.1 development builds were never
 released as stable; their changes are included here.
 
-**macOS packages are now Apple Silicon (arm64) only.**
-
 ### Emulation
 
 - C64 and 1541 emulation upgraded to VICE 3.10: CPU, VIC-II, CIA, VIA, SID,
