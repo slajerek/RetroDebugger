@@ -21,4 +21,4 @@
 # On a FRESH clone the scripts check this revision out -- a branch ref stays on
 # the branch, only a SHA or tag detaches. An EXISTING checkout is never moved: a
 # build must not discard a developer's engine work in progress.
-origin/devel
+origin/master
