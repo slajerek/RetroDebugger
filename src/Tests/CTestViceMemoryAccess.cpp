@@ -7,8 +7,24 @@
 #include "DebuggerDefs.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 static char failureMsg[512];
+
+// Collects the lines printed by the code monitor
+class CMonitorOutputCollector : public CDebugInterfaceCodeMonitorCallback
+{
+public:
+	std::vector<std::string> lines;
+
+	virtual void CodeMonitorCallbackPrintLine(CSlrString *printLine) override
+	{
+		char *text = printLine->GetStdASCII();
+		lines.push_back(text);
+		delete [] text;
+	}
+};
 
 void CTestViceMemoryAccess::Run(ITestCallback *cb)
 {
@@ -193,12 +209,55 @@ void CTestViceMemoryAccess::Run(ITestCallback *cb)
 			StepCompleted(5, false, failureMsg);
 	}
 
+	// --- Step 6: Monitor memory listings show C64 text as ASCII ---
+	if (allPassed)
+	{
+		// includes bytes that must not reach the console raw: 0, line feed, graphics
+		const u8 bytes[16] = { 0x00, 0x01, 0x1A, 0x20, 0x31, 0x41, 0x5A, 0x0A,
+							   0x0D, 0x61, 0x7A, 0xC1, 0xDA, 0xA0, 0xFF, 0x80 };
+		for (int i = 0; i < 16; i++)
+		{
+			di->SetByteToRamC64(0x0A00 + i, bytes[i]);
+		}
+
+		struct { const char *command; const char *expected; } listings[] = {
+			{ "m 0a00 0a0f",  "@az 1azjmAZAZ .." },		// hex dump, PETSCII column
+			{ "i 0a00 0a0f",  "@az 1azjmAZAZ .." },		// PETSCII text
+			{ "ii 0a00 0a0f", "@az 1AZjm..AZ .@" },		// screen code text
+		};
+
+		CDebugInterfaceCodeMonitorCallback *previousCallback = di->codeMonitorCallback;
+
+		for (int i = 0; i < 3 && allPassed; i++)
+		{
+			CMonitorOutputCollector output;
+			CSlrString *command = new CSlrString(listings[i].command);
+			di->SetCodeMonitorCallback(&output);
+			di->ExecuteCodeMonitorCommand(command);
+			di->SetCodeMonitorCallback(previousCallback);
+			delete command;
+
+			std::string line = output.lines.empty() ? "" : output.lines[0];
+			if (output.lines.size() != 1 || line.find(listings[i].expected) == std::string::npos)
+			{
+				snprintf(failureMsg, sizeof(failureMsg), "Monitor '%s': %d lines, first '%s', expected text '%s'",
+						 listings[i].command, (int)output.lines.size(), line.c_str(), listings[i].expected);
+				allPassed = false;
+			}
+		}
+
+		if (allPassed)
+			StepCompleted(6, true, "Monitor m / i / ii listings show readable text");
+		else
+			StepCompleted(6, false, failureMsg);
+	}
+
 	// Restore emulator state
 	if (!wasRunning)
 		viewC64->StopEmulationThread(di);
 
 	if (allPassed)
-		TestCompleted(true, "Memory access verified: RAM, bulk ops, banking, adapters, color RAM");
+		TestCompleted(true, "Memory access verified: RAM, bulk ops, banking, adapters, color RAM, monitor listings");
 	else
 		TestCompleted(false, failureMsg);
 #endif

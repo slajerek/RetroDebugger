@@ -36,6 +36,9 @@
 
 #include "vice.h"
 
+#include <ctype.h>
+
+#include "charset.h"
 #include "console.h"
 #include "lib.h"
 #include "monitor.h"
@@ -148,28 +151,68 @@ void uimon_set_interface(monitor_interface_t **monitor_interface_init, int count
 {
 }
 
-/* VICE 3.10: new uimon character-encoding output functions.
-   We treat them the same as regular ASCII output. */
+/* VICE 3.10: the monitor passes raw PETSCII / screen code bytes here and leaves
+   the conversion to the UI. The debugger console shows ASCII text, so map each
+   byte to exactly one printable character: a raw 0 would end the string and
+   shift the columns, and a raw 0x0a would break the line. The buffer can
+   contain zeros, so its length is num and not strlen(). */
+static uint8_t uimon_byte_to_ascii(uint8_t c, bool is_scrcode, bool is_upper)
+{
+    if (is_scrcode) {
+        c &= 0x7f; /* mask inverse bit */
+        if (c >= 0x60) {
+            c += 0x40; /* graphics characters */
+        } else {
+            c = charset_screencode_to_petscii(c);
+        }
+    }
+
+    c = charset_p_toascii(c, CONVERT_WITH_CTRLCODES);
+    if (c < 0x20 || c > 0x7e) {
+        c = '.';
+    }
+
+    return is_upper ? (uint8_t)toupper(c) : c;
+}
+
+static int uimon_converted_out(const char *buffer, int num, bool is_scrcode, bool is_upper)
+{
+    char *text;
+    int i;
+    int rc;
+
+    if (num <= 0) {
+        return 0;
+    }
+
+    text = lib_malloc((size_t)num + 1);
+    for (i = 0; i < num; i++) {
+        text[i] = (char)uimon_byte_to_ascii((uint8_t)buffer[i], is_scrcode, is_upper);
+    }
+    text[num] = 0;
+
+    rc = uimon_out(text);
+    lib_free(text);
+
+    return rc;
+}
+
 int uimon_petscii_out(const char *buffer, int num)
 {
-    (void)num;
-    return uimon_out(buffer);
+    return uimon_converted_out(buffer, num, false, false);
 }
 
 int uimon_petscii_upper_out(const char *buffer, int num)
 {
-    (void)num;
-    return uimon_out(buffer);
+    return uimon_converted_out(buffer, num, false, true);
 }
 
 int uimon_scrcode_out(const char *buffer, int num)
 {
-    (void)num;
-    return uimon_out(buffer);
+    return uimon_converted_out(buffer, num, true, false);
 }
 
 int uimon_scrcode_upper_out(const char *buffer, int num)
 {
-    (void)num;
-    return uimon_out(buffer);
+    return uimon_converted_out(buffer, num, true, true);
 }
