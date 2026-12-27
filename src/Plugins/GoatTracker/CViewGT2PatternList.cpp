@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-
 extern "C" {
 #include "gcommon.h"
 #include "gplay.h"
@@ -33,6 +32,14 @@ extern int cursorflash;
 extern int cursorcolortable[];
 extern unsigned char pattused[MAX_PATT];
 }
+
+// Pattern List display mode: 1 = synchronized (the Renoise-style editable
+// block index column, pattern*numChannels+c bulk convention), 0 =
+// unsynchronized (no block column; the raw per-channel order values become
+// the editable columns, like the classic GT2 order-list renderer).
+// Toggled from the right-click context menu; persisted as
+// GT2PatternListSynchronized.
+int gt2PatternListSynchronized = 1;
 
 // GT2 color constants (from gdisplay.h)
 #define CNORMAL  8
@@ -208,6 +215,97 @@ void CViewGT2PatternList::AdjustBlock(int delta)
 		return;
 	int numCh = GT2_NumChannels();
 	WriteBlock(songorder[esnum][0][eseditpos] / numCh + delta);
+}
+
+// True when the cell cursor (eschn, eseditpos) sits on a real, plain-pattern
+// order entry the raw editor can write to: inside this channel's order list
+// and not a repeat/transpose marker.
+bool CViewGT2PatternList::CanEditRaw() const
+{
+	if (esnum < 0 || esnum >= MAX_SONGS)
+		return false;
+	int numCh = GT2_NumChannels();
+	if (eschn < 0 || eschn >= numCh || eschn >= MAX_CHN)
+		return false;
+	if (eseditpos < 0 || eseditpos >= songlen[esnum][eschn])
+		return false;
+	return songorder[esnum][eschn][eseditpos] < REPEAT;
+}
+
+// Write one channel's raw order value at the cell cursor. Marker codes
+// (REPEAT..LOOPSONG) are never produced — the value clamps to a plain
+// pattern, keeping the same "typing only creates patterns" rule the block
+// editor follows. Wrapped in one undo step.
+void CViewGT2PatternList::WriteRaw(int value)
+{
+	if (!CanEditRaw())
+		return;
+	if (value < 0) value = 0;
+	if (value >= REPEAT) value = REPEAT - 1;   // MAX_PATT - 1; plain patterns only
+
+	if (pluginGoatTracker && pluginGoatTracker->viewPatterns)
+		pluginGoatTracker->viewPatterns->BeginPatternUndoStep();
+	songorder[esnum][eschn][eseditpos] = (unsigned char)value;
+	SyncPatternEditorToCursor();
+	if (pluginGoatTracker && pluginGoatTracker->viewPatterns)
+		pluginGoatTracker->viewPatterns->CommitPatternUndoStep();
+}
+
+// Edit one hex nibble of the cursor cell's raw order value (the
+// unsynchronized-mode counterpart of EditBlockNibble). Completing the cell
+// hands the cursor to the NEXT CHANNEL on the same row -- the vertical
+// transpose of the classic order list, whose entry flow runs along the
+// visible positions. The order row itself never changes here, so the
+// pinned-cursor list does not scroll after an edit; the cursor rests on the
+// last channel once the row is exhausted.
+void CViewGT2PatternList::EditRawNibble(int hexValue)
+{
+	if (!CanEditRaw())
+		return;
+	int cur = songorder[esnum][eschn][eseditpos];
+	int newValue = (editCol == 0)
+		? ((hexValue << 4) | (cur & 0x0F))
+		: ((cur & 0xF0) | hexValue);
+	WriteRaw(newValue);
+	editCol++;
+	if (editCol > 1)
+	{
+		int numCh = GT2_NumChannels();
+		editCol = 0;
+		eschn++;
+		if (eschn >= numCh || eschn >= MAX_CHN)
+			eschn = numCh - 1;   // typed through the whole row: stay on it
+		SyncPatternEditorToCursor();
+	}
+}
+
+// Channel-column cursor move with plain Left/Right (unsynchronized mode):
+// the transpose of the classic order list's channel-change (gorder.c
+// KEY_UP/DOWN), which wraps between channels and keeps the row cursor.
+// Falls back to channel 0 with the block view's clamp when one channel.
+void CViewGT2PatternList::MoveCursorChannel(int delta)
+{
+	int numCh = GT2_NumChannels();
+	if (numCh < 1)
+		numCh = 1;
+	eschn += delta;
+	if (eschn < 0) eschn = numCh - 1;
+	if (eschn >= numCh) eschn = 0;
+	if (eschn < 0) eschn = 0;
+	if (eschn >= MAX_CHN) eschn = MAX_CHN - 1;
+	editCol = 0;
+	editmode = EDIT_ORDERLIST;
+	ClearSelection();
+	SyncPatternEditorToCursor();
+}
+
+// Step the cursor cell's raw order value by delta (Ctrl+Left / Ctrl+Right).
+// Only this channel's entry moves.
+void CViewGT2PatternList::AdjustRaw(int delta)
+{
+	if (!CanEditRaw())
+		return;
+	WriteRaw(songorder[esnum][eschn][eseditpos] + delta);
 }
 
 // The row range the next operation acts on: the mouse selection if there is
@@ -622,6 +720,13 @@ void CViewGT2PatternList::RenderImGui()
 	int numCh = GT2_NumChannels();
 	int cc = cursorcolortable[cursorflash];
 	int maxlen = MaxOrderLen();
+	bool syncMode = gt2PatternListSynchronized != 0;
+
+	// Unsynchronized layout: the block column is hidden, so the three raw
+	// per-channel columns float free — centred horizontally in the window.
+	float cellW = GT2CellW();
+	float trioW = numCh * 3.0f * cellW;
+	float unsyncBaseRel = (windowW > trioW) ? (windowW - trioW) * 0.5f : 0.0f;
 
 	// Renoise-style fixed cursor row: the cursor row (eseditpos) is pinned to
 	// a fixed vertical position and the list scrolls under it. scrollPos is
@@ -651,56 +756,91 @@ void CViewGT2PatternList::RenderImGui()
 		if (p < 0 || p > maxlen)
 			continue;
 
-		// --- Block index column (editable) ---
-		int e0 = songorder[esnum][0][p];
-		bool plain0 = (p < songlen[esnum][0]) && (e0 < REPEAT);
-		char blockStr[4];
-		if (plain0) sprintf(blockStr, "%02X", e0 / numCh);
-		else        sprintf(blockStr, "--");
-
-		u8 blockFg = (p == eseditpos) ? (u8)CEDIT : (u8)CNORMAL;
-		for (int n = 0; n < 2; n++)
+		// --- Block index column (editable, synchronized mode only) ---
+		if (syncMode)
 		{
-			// Compose the blinking cursor background into the active nibble
-			// instead of drawing an opaque rect over the glyph.
-			u8 packed = (u8)(blockFg & 0x0F);
-			if (p == eseditpos && !eamode && n == editCol)
-				packed = (u8)((blockFg & 0x0F) | ((cc & 0x0F) << 4));
-			char ch[2] = { blockStr[n], 0 };
+			int e0 = songorder[esnum][0][p];
+			bool plain0 = (p < songlen[esnum][0]) && (e0 < REPEAT);
+			char blockStr[4];
+			if (plain0) sprintf(blockStr, "%02X", e0 / numCh);
+			else        sprintf(blockStr, "--");
+
+			u8 blockFg = (p == eseditpos) ? (u8)CEDIT : (u8)CNORMAL;
+			for (int n = 0; n < 2; n++)
+			{
+				// Compose the blinking cursor background into the active nibble
+				// instead of drawing an opaque rect over the glyph.
+				u8 packed = (u8)(blockFg & 0x0F);
+				if (p == eseditpos && !eamode && n == editCol)
+					packed = (u8)((blockFg & 0x0F) | ((cc & 0x0F) << 4));
+				char ch[2] = { blockStr[n], 0 };
+				DrawTextGT2(dl, fontAtlas,
+							origin.x + GT2ColToPixel(PL_BLOCK_COL + n), rowY, packed, ch);
+			}
+
 			DrawTextGT2(dl, fontAtlas,
-						origin.x + GT2ColToPixel(PL_BLOCK_COL + n), rowY, packed, ch);
+						origin.x + GT2ColToPixel(PL_SEP_COL), rowY, CCOMMAND, " | ");
 		}
 
-		DrawTextGT2(dl, fontAtlas,
-					origin.x + GT2ColToPixel(PL_SEP_COL), rowY, CCOMMAND, " | ");
-
-		// --- Real per-channel patterns (read-only) ---
+		// --- Real per-channel patterns. Read-only and dimmed in the
+		// synchronized mode; the editable raw columns (with the classic GT2
+		// eschn cursor) in the unsynchronized mode. ---
 		for (int c = 0; c < numCh && c < MAX_CHN; c++)
 		{
 			int e = songorder[esnum][c][p];
+			char grp[4];
 			if (p >= songlen[esnum][c])
-				sprintf(tb, "   ");
+				sprintf(grp, "   ");
 			else if (e < REPEAT)
-				sprintf(tb, "%02X ", e);
+				sprintf(grp, "%02X ", e);
 			else if (e == LOOPSONG)
-				sprintf(tb, "RST");
+				sprintf(grp, "RST");
 			else if (e >= TRANSUP)
-				sprintf(tb, "+%01X ", e & 0x0f);
+				sprintf(grp, "+%01X ", e & 0x0f);
 			else if (e >= TRANSDOWN)
-				sprintf(tb, "-%01X ", 16 - (e & 0x0f));
+				sprintf(grp, "-%01X ", 16 - (e & 0x0f));
 			else
-				sprintf(tb, "R%01X ", (e + 1) & 0x0f);
-			DrawTextGT2(dl, fontAtlas,
-						origin.x + GT2ColToPixel(PL_CHAN_COL + c*3), rowY, CNORMAL, tb);
+				sprintf(grp, "R%01X ", (e + 1) & 0x0f);
+
+			if (syncMode)
+			{
+				DrawTextGT2(dl, fontAtlas,
+							origin.x + GT2ColToPixel(PL_CHAN_COL + c*3), rowY, CNORMAL, grp);
+			}
+			else
+			{
+				float colX = origin.x + unsyncBaseRel + (c * 3) * cellW;
+				// Like the classic order list: the cursor channel's cells
+				// carry the CEDIT colour, and the active nibble composes the
+				// blinking background into the glyph instead of an opaque
+				// rect over it. Marker rows display a cursor but take no
+				// typing, so they never get the background.
+				bool cellCursorRow = (p == eseditpos && c == eschn
+									  && eschn >= 0 && eschn < MAX_CHN);
+				bool editableCell = cellCursorRow
+					&& p < songlen[esnum][c] && e < REPEAT;
+				for (int n = 0; n < 3; n++)
+				{
+					u8 fg = cellCursorRow ? (u8)CEDIT : (u8)CNORMAL;
+					u8 packed = (u8)(fg & 0x0F);
+					if (editableCell && !eamode && n == editCol)
+						packed = (u8)((fg & 0x0F) | ((cc & 0x0F) << 4));
+					char one[2] = { grp[n], 0 };
+					DrawTextGT2(dl, fontAtlas, colX + n * cellW, rowY, packed, one);
+				}
+			}
 		}
 	}
 
-	// Dim the real-pattern columns so they read as read-only ("greyer").
-	dl->AddRectFilled(
-		ImVec2(origin.x + GT2ColToPixel(PL_CHAN_COL), origin.y + GT2RowToPixel(1)),
-		ImVec2(origin.x + GT2ColToPixel(PL_CHAN_COL + numCh*3),
-			   origin.y + GT2RowToPixel(1 + visibleRows)),
-		IM_COL32(0, 0, 0, 115));
+	if (syncMode)
+	{
+		// Dim the real-pattern columns so they read as read-only ("greyer").
+		dl->AddRectFilled(
+			ImVec2(origin.x + GT2ColToPixel(PL_CHAN_COL), origin.y + GT2RowToPixel(1)),
+			ImVec2(origin.x + GT2ColToPixel(PL_CHAN_COL + numCh*3),
+				   origin.y + GT2RowToPixel(1 + visibleRows)),
+			IM_COL32(0, 0, 0, 115));
+	}
 
 	// Highlight the mouse-selected row range.
 	if (selAnchor >= 0)
@@ -729,6 +869,23 @@ void CViewGT2PatternList::RenderImGui()
 			IM_COL32(120, 150, 235, 55));
 	}
 
+	// In the unsynchronized mode the mouse also positions the channel cell
+	// cursor: the point's x selects the channel group and the nibble within
+	// it (the classic GT2 eschn / escolumn pair). Falls to the nearest cell
+	// outside the trio's span.
+	auto MapUnsyncColumn = [&](float relX) {
+		float rel = relX - unsyncBaseRel;
+		int cell = (rel < 0.0f) ? 0 : (int)(rel / cellW);
+		int ch = cell / 3;
+		int nib = cell % 3;
+		if (ch >= numCh) { ch = numCh - 1; nib = 1; }
+		if (nib > 1) nib = 1;
+		if (ch < 0) ch = 0;
+		if (ch >= MAX_CHN) ch = MAX_CHN - 1;
+		eschn = ch;
+		editCol = nib;
+	};
+
 	// Mouse — click moves the edit cursor, drag selects a contiguous row range.
 	// The scroll is frozen during a drag so the row under the mouse is stable;
 	// dragging past the top/bottom edge auto-scrolls.
@@ -744,6 +901,8 @@ void CViewGT2PatternList::RenderImGui()
 			if (p > maxlen) p = maxlen;
 			eseditpos = p;
 			editCol = 0;
+			if (!syncMode)
+				MapUnsyncColumn(mousePos.x - origin.x);
 			editmode = EDIT_ORDERLIST;
 			selAnchor = p;
 			selEnd = p;
@@ -765,6 +924,8 @@ void CViewGT2PatternList::RenderImGui()
 			selEnd = p;
 			eseditpos = p;
 			editCol = 0;
+			if (!syncMode)
+				MapUnsyncColumn(mousePos.x - origin.x);
 			SyncPatternEditorToCursor();
 		}
 	}
@@ -794,6 +955,8 @@ void CViewGT2PatternList::RenderImGui()
 			{
 				eseditpos = p;
 				editCol = 0;
+				if (!syncMode)
+					MapUnsyncColumn(ImGui::GetIO().MousePos.x - origin.x);
 				editmode = EDIT_ORDERLIST;
 				ClearSelection();
 				SyncPatternEditorToCursor();
@@ -818,6 +981,15 @@ void CViewGT2PatternList::RenderImGui()
 		ImGui::Separator();
 		if (ImGui::MenuItem("Remove unused")) RemoveUnusedPatterns();
 		if (ImGui::MenuItem("Sort"))          SortPatterns();
+		ImGui::Separator();
+		// Display mode: the Renoise-style block index (every channel derived
+		// from block * numChannels + c), or the raw per-channel order values
+		// the classic GT2 order list shows.
+		bool syncChecked = gt2PatternListSynchronized != 0;
+		if (ImGui::MenuItem("Synchronized pattern list", NULL, syncChecked))
+			gt2PatternListSynchronized = 1;
+		if (ImGui::MenuItem("Unsynchronized pattern list", NULL, !syncChecked))
+			gt2PatternListSynchronized = 0;
 		ImGui::EndPopup();
 	}
 
@@ -831,9 +1003,29 @@ bool CViewGT2PatternList::KeyDown(u32 keyCode, bool isShift, bool isAlt, bool is
 	if (noMods)
 	{
 		int hex = GT2PatternList_HexFromKey(keyCode);
-		if (hex >= 0)                     { EditBlockNibble(hex); return true; }
+		if (hex >= 0)
+		{
+			// Both modes consume hex digits; the unsynchronized writes the
+			// cursor cell's raw order value, the synchronized the block.
+			if (gt2PatternListSynchronized) EditBlockNibble(hex);
+			else                            EditRawNibble(hex);
+			return true;
+		}
 		if (keyCode == MTKEY_ARROW_UP)    { MoveCursor(-1);       return true; }
 		if (keyCode == MTKEY_ARROW_DOWN)  { MoveCursor(1);        return true; }
+		// In the unsynchronized mode the columns are channels, so plain
+		// Left/Right walk the channel cursor (the transpose of the classic
+		// order list's Up/Down). The block view keeps its fall-through.
+		if (keyCode == MTKEY_ARROW_LEFT && !gt2PatternListSynchronized)
+		{
+			MoveCursorChannel(-1);
+			return true;
+		}
+		if (keyCode == MTKEY_ARROW_RIGHT && !gt2PatternListSynchronized)
+		{
+			MoveCursorChannel(1);
+			return true;
+		}
 		if (keyCode == MTKEY_INSERT)
 		{
 			if (pluginGoatTracker && pluginGoatTracker->renoiseInput)
@@ -850,10 +1042,22 @@ bool CViewGT2PatternList::KeyDown(u32 keyCode, bool isShift, bool isAlt, bool is
 		if (keyCode == 'c' || keyCode == 'C' || keyCode == SDLK_C) { CopySelection();      return true; }
 		if (keyCode == 'v' || keyCode == 'V' || keyCode == SDLK_V) { PasteRows();          return true; }
 		if (keyCode == 'd' || keyCode == 'D' || keyCode == SDLK_D) { DuplicateSelection(); return true; }
-		// Ctrl+Left/Right step the block index (each step shifts every
-		// channel's pattern by numChannels).
-		if (keyCode == MTKEY_ARROW_LEFT)  { AdjustBlock(-1);        return true; }
-		if (keyCode == MTKEY_ARROW_RIGHT) { AdjustBlock(1);         return true; }
+		// Ctrl+Left/Right step the field under the cursor: the whole block
+		// index (each step shifts every channel's pattern by numChannels) in
+		// the synchronized mode, the single channel's raw value in the
+		// unsynchronized mode.
+		if (keyCode == MTKEY_ARROW_LEFT)
+		{
+			if (gt2PatternListSynchronized) AdjustBlock(-1);
+			else                            AdjustRaw(-1);
+			return true;
+		}
+		if (keyCode == MTKEY_ARROW_RIGHT)
+		{
+			if (gt2PatternListSynchronized) AdjustBlock(1);
+			else                            AdjustRaw(1);
+			return true;
+		}
 	}
 	return GT2_HandleRenoiseOrForwardKeyDown(keyCode, isShift, isAlt, isControl, isSuper);
 }

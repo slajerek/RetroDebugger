@@ -46,6 +46,7 @@
 #include "CDebugSymbols.h"
 #include "CDebugSymbolsSegment.h"
 #include "CDebugMemory.h"
+#include "CDebugMemoryCell.h"
 #include "CDebugEventsHistory.h"
 #include "C64SettingsStorage.h"
 #include <string.h>
@@ -1700,6 +1701,24 @@ void nesd_check_pc_breakpoint(uint16 pc)
 	}
 }
 
+void nesd_check_break_on_unexecuted_code(uint16 pc)
+{
+	CDebugInterfaceNes *debugInterface = debugInterfaceNes;
+	if (!debugInterface->IsBreakOnUnexecutedCode())
+		return;
+
+	CSnapshotsManager *snapshots = debugInterface->snapshotsManager;
+	if (snapshots->IsFrameNavigationAwaitingStablePause()
+		|| snapshots->isPerformingSnapshotRestore
+		|| snapshots->IsExternalSnapshotRequestActive()
+		|| snapshots->IsSnapshotOperationInProgress())
+		return;
+
+	CDebugMemoryCell *cell = debugInterface->symbols->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+		debugInterface->SetDebugMode(DEBUGGER_MODE_PAUSED);
+}
+
 ///
 int nesd_check_maincpu_cycle()
 {
@@ -2058,6 +2077,7 @@ unsigned char nesd_peek_io(unsigned short addr) { return 0; }
 unsigned char nesd_peek_safe_io(unsigned short addr) { return 0; }
 void nesd_get_cpu_regs(unsigned short *pc, unsigned char *a, unsigned char *x, unsigned char *y, unsigned char *p, unsigned char *s, unsigned char *irq) {}
 void nesd_check_pc_breakpoint(uint16 pc) {}
+void nesd_check_break_on_unexecuted_code(uint16 pc) {}
 void nesd_update_cpu_pc_by_emulator(uint16 cpuPC) {}
 
 u8 nesd_get_api_input_buttons(int port) { return 0; }

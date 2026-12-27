@@ -453,8 +453,24 @@ if [ -z "${MT_SETTINGS_DIR:-}" ]; then
         Linux)  REAL_SETTINGS_DIR="$HOME/.RetroDebugger" ;;
     esac
     if [ -n "$REAL_SETTINGS_DIR" ] && [ -d "$REAL_SETTINGS_DIR" ]; then
-        cp -R "$REAL_SETTINGS_DIR/." "$MT_SETTINGS_DIR/" 2>/dev/null || true
-        echo "=== Settings folder for this run: $MT_SETTINGS_DIR (copied from $REAL_SETTINGS_DIR) ==="
+        RD_VERSION="$(sed -n 's/^[[:space:]]*#define[[:space:]]*RETRODEBUGGER_VERSION_STRING[[:space:]]*"\([^"]*\)".*/\1/p' "$RUN_DIR/src/C64D_Version.h" | head -1)"
+        ACTIVE_SETTINGS_DIR="$REAL_SETTINGS_DIR/v${RD_VERSION}-unstable"
+        if [ -n "$RD_VERSION" ] && [ -d "$ACTIVE_SETTINGS_DIR" ]; then
+            cp -R "$ACTIVE_SETTINGS_DIR/." "$MT_SETTINGS_DIR/" 2>/dev/null || true
+            echo "=== Settings folder for this run: $MT_SETTINGS_DIR (copied from $ACTIVE_SETTINGS_DIR) ==="
+        else
+            # Copy only legacy root entries. Version profiles and migration
+            # quarantines are siblings, not settings for this test process.
+            for entry in "$REAL_SETTINGS_DIR"/* "$REAL_SETTINGS_DIR"/.[!.]* "$REAL_SETTINGS_DIR"/..?*; do
+                [ -e "$entry" ] || continue
+                name="$(basename "$entry")"
+                case "$name" in
+                    v[0-9]*.*.*-stable|v[0-9]*.*.*-unstable|Cache|crash-reports|.*.migrating-*|.*.incomplete-*|.*.failed-*|.mt-settings-complete) continue ;;
+                esac
+                cp -R "$entry" "$MT_SETTINGS_DIR/" 2>/dev/null || true
+            done
+            echo "=== Settings folder for this run: $MT_SETTINGS_DIR (copied from legacy $REAL_SETTINGS_DIR) ==="
+        fi
     else
         echo "=== Settings folder for this run: $MT_SETTINGS_DIR (empty) ==="
     fi

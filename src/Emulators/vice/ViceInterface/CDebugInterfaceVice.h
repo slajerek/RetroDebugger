@@ -90,6 +90,9 @@ public:
 	
 	virtual float GetEmulationFPS();
 	float numEmulationFPS;
+	std::atomic<bool> breakOnUnexecutedDrive1541Code;
+	virtual void SetBreakOnUnexecutedDrive1541Code(bool enabled) { breakOnUnexecutedDrive1541Code.store(enabled, std::memory_order_relaxed); }
+	virtual bool IsBreakOnUnexecutedDrive1541Code() const { return breakOnUnexecutedDrive1541Code.load(std::memory_order_relaxed); }
 
 	virtual void RunEmulationThread();
 	virtual void DoVSync();
@@ -147,6 +150,23 @@ public:
 	virtual void EmulatedMouseButtonLeft(bool isPressed);
 	virtual void EmulatedMouseButtonMiddle(bool isPressed);
 	virtual void EmulatedMouseButtonRight(bool isPressed);
+	virtual void EmulatedPointerSetDevice(int deviceType);
+	virtual void EmulatedPointerSetPort(int port);
+	virtual void EmulatedPointerSetPosition(int x, int y, bool onScreen);
+	virtual void EmulatedPointerButtonLeft(bool isPressed);
+	virtual void EmulatedPointerButtonRight(bool isPressed);
+	virtual bool IsEmulatedPointerEnabled();
+	virtual bool IsEmulatedLightPenEnabled();
+	void ApplyLightPenInput();
+
+	std::atomic<int> pointerDeviceType;
+	std::atomic<bool> pointerInputActive;
+	std::atomic<unsigned int> lightPenInputSequence;
+	std::atomic<int> lightPenX;
+	std::atomic<int> lightPenY;
+	std::atomic<bool> lightPenOnScreen;
+	std::atomic<bool> lightPenLeftPressed;
+	std::atomic<bool> lightPenRightPressed;
 
 	//
 	virtual int GetCpuPC();
@@ -392,6 +412,7 @@ public:
 	bool isCodeMonitorOpened;
 	virtual CSlrString *GetCodeMonitorPrompt();
 	virtual bool ExecuteCodeMonitorCommand(CSlrString *commandStr);
+	void ApplyCodeMonitorExitRequest();
 	
 	// ROMs
 	virtual void ScanFolderForRoms(const char *folderPath);

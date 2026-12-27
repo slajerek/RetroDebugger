@@ -682,12 +682,6 @@ int machine_resources_init(void)
         init_resource_fail("mouse");
         return -1;
     }
-#ifdef HAVE_LIGHTPEN
-    if (lightpen_resources_init() < 0) {
-        init_resource_fail("lightpen");
-        return -1;
-    }
-#endif
 #endif
 #ifndef COMMON_KBD
     if (kbd_resources_init() < 0) {

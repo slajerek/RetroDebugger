@@ -345,10 +345,15 @@ bool CViewEmulatorScreen::KeyDown(u32 keyCode, bool isShift, bool isAlt, bool is
 	
 	keyCode = ConvertKeyCode(keyCode, isShift, isAlt, isControl, isSuper);
 
-	bool consumed = debugInterface->KeyboardDown(keyCode);
+	// The result says whether the key was queued for the emulated machine, which
+	// is what the remote API reports. It does not mean the key was consumed: with
+	// c64SettingsEmulatorScreenBypassKeyboardShortcuts the shortcut table is
+	// checked only after this view, so returning true here would disable every
+	// shortcut whose key also exists on the emulated keyboard.
+	debugInterface->KeyboardDown(keyCode);
 	PostDebugInterfaceKeyDown(keyCode, isShift, isAlt, isControl, isSuper);
 	debugInterface->UnlockIoMutex();
-	return consumed;
+	return false;
 }
 
 bool CViewEmulatorScreen::KeyDownRepeat(u32 keyCode, bool isShift, bool isAlt, bool isControl, bool isSuper)
@@ -420,12 +425,13 @@ bool CViewEmulatorScreen::KeyUp(u32 keyCode, bool isShift, bool isAlt, bool isCo
 
 	keyCode = ConvertKeyCode(keyCode, isShift, isAlt, isControl, isSuper);
 	
-	bool consumed = debugInterface->KeyboardUp(keyCode);
+	// queued, not consumed -- see KeyDown()
+	debugInterface->KeyboardUp(keyCode);
 	PostDebugInterfaceKeyUp(keyCode, isShift, isAlt, isControl, isSuper);
 	
 	debugInterface->UnlockIoMutex();
 	
-	return consumed;
+	return false;
 }
 
 void CViewEmulatorScreen::JoystickDown(int port, u32 axis)

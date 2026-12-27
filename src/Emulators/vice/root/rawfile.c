@@ -61,7 +61,8 @@ rawfile_info_t *rawfile_open(const char *file_name, const char *path,
     char *complete;
     FILE *fd;
     const char *mode = NULL;
-    unsigned int isdir, len;
+    size_t len;
+    unsigned int isdir;
 
     if (path == NULL) {
         complete = lib_strdup(file_name);

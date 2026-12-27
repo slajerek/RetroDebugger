@@ -309,6 +309,38 @@ bool c64SettingsEmulatedMouseC64Enabled = false;
 int c64SettingsEmulatedMouseC64Type = 0;
 u8 c64SettingsEmulatedMouseC64Port = 0;
 bool c64SettingsEmulatedMouseCursorAutoHide = true;
+int c64SettingsC64PointerDevice = C64_POINTER_NONE;
+static bool c64SettingsC64PointerDeviceWasLoaded = false;
+
+bool C64PointerDeviceIsMouse(int deviceType)
+{
+	return deviceType >= C64_POINTER_MOUSE_1351 && deviceType <= C64_POINTER_MOUSE_KOALAPAD;
+}
+
+bool C64PointerDeviceIsLightPen(int deviceType)
+{
+	return deviceType >= C64_POINTER_LIGHTPEN_UP && deviceType <= C64_POINTER_LIGHTPEN_INKWELL;
+}
+
+int C64ResolvePointerDeviceSettings(bool pointerDeviceWasLoaded, int pointerDevice,
+									bool legacyMouseEnabled, int legacyMouseType, u8 *port)
+{
+	if (!pointerDeviceWasLoaded)
+	{
+		if (legacyMouseEnabled && legacyMouseType >= 0 && legacyMouseType <= 8)
+			pointerDevice = C64_POINTER_MOUSE_1351 + legacyMouseType;
+		else
+			pointerDevice = C64_POINTER_NONE;
+	}
+
+	if (pointerDevice < C64_POINTER_NONE || pointerDevice >= C64_POINTER_DEVICE_COUNT)
+		pointerDevice = C64_POINTER_NONE;
+
+	if (*port > 1 || C64PointerDeviceIsLightPen(pointerDevice))
+		*port = 0;
+
+	return pointerDevice;
+}
 
 //
 float c64SettingsPaintGridCharactersColorR = 0.7f;
@@ -683,6 +715,7 @@ void C64DebuggerStoreSettings()
 	storeSettingBool(byteBuffer, "EmulatedMouseC64Enabled", c64SettingsEmulatedMouseC64Enabled);
 	storeSettingI32(byteBuffer, "EmulatedMouseC64Type", c64SettingsEmulatedMouseC64Type);
 	storeSettingU8(byteBuffer, "EmulatedMouseC64Port", c64SettingsEmulatedMouseC64Port);
+	storeSettingI32(byteBuffer, "C64PointerDevice", c64SettingsC64PointerDevice);
 
 	//
 	storeSettingU8(byteBuffer, "DisassemblyBackgroundColor", c64SettingsDisassemblyBackgroundColor);
@@ -814,6 +847,12 @@ void C64DebuggerRestoreSettings(uint8 settingsBlockType)
 	}
 	
 	C64DebuggerReadSettingsValues(byteBuffer, settingsBlockType);
+
+	c64SettingsC64PointerDevice = C64ResolvePointerDeviceSettings(
+			c64SettingsC64PointerDeviceWasLoaded, c64SettingsC64PointerDevice,
+			c64SettingsEmulatedMouseC64Enabled, c64SettingsEmulatedMouseC64Type,
+			&c64SettingsEmulatedMouseC64Port);
+	c64SettingsEmulatedMouseC64Enabled = C64PointerDeviceIsMouse(c64SettingsC64PointerDevice);
 	
 	delete byteBuffer;
 	
@@ -2330,6 +2369,13 @@ void C64DebuggerSetSetting(const char *name, void *value)
 		c64SettingsEmulatedMouseC64Port = v;
 		return;
 	}
+	else if (!strcmp(name, "C64PointerDevice"))
+	{
+		i32 v = *((i32*)value);
+		c64SettingsC64PointerDevice = v;
+		c64SettingsC64PointerDeviceWasLoaded = true;
+		return;
+	}
 	else if (!strcmp(name, "DisassemblyBackgroundColor"))
 	{
 		u8 v = *((u8*)value);
@@ -2561,4 +2607,3 @@ void C64DebuggerSetSetting(const char *name, void *value)
 }
 
 //
-

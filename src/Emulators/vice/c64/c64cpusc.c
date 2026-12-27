@@ -3356,6 +3356,7 @@ INC_PC(1);                \
 					{
 						// c64d check PC breakpoint after IRQ or trap
 						c64d_c64_check_pc_breakpoint(reg_pc);
+						c64d_c64_check_break_on_unexecuted_code(reg_pc);
 						viceCurrentC64PC = reg_pc;
 						c64d_debug_pause_check(1);
 						

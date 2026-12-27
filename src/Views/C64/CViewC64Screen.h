@@ -15,6 +15,7 @@ public:
 	virtual bool DoFinishRightClick(float x, float y);
 	virtual bool DoScrollWheel(float deltaX, float deltaY);
 	virtual bool DoNotTouchedMove(float x, float y);
+	bool ScreenPositionToViceCanvas(float x, float y, int *canvasX, int *canvasY);
 
 	virtual bool HasContextMenuItems();
 

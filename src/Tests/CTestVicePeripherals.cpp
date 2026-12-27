@@ -3,15 +3,20 @@
 #include "CViewC64.h"
 #include "CDebugInterfaceC64.h"
 #include "CDebugInterfaceVice.h"
+#include "CViewC64Screen.h"
 #include "SYS_Main.h"
 #include "SYS_Funct.h"
 #include "DebuggerDefs.h"
+#include "C64SettingsStorage.h"
 #include <cstdio>
 #include <cstring>
 
 extern "C"
 {
 #include "ViceWrapper.h"
+#include "resources.h"
+#include "joyport.h"
+#include "lightpen.h"
 };
 
 static char failureMsg[512];
@@ -184,14 +189,143 @@ void CTestVicePeripherals::Run(ITestCallback *cb)
 		StepCompleted(7, true, "Keyboard input executed without crash");
 	}
 
-	// --- Step 8: DetachEverything ---
+	// --- Step 8: Light pen and light gun joyport integration ---
+	if (allPassed)
+	{
+		const int devices[] = {
+			C64_POINTER_LIGHTPEN_UP,
+			C64_POINTER_LIGHTPEN_LEFT,
+			C64_POINTER_LIGHTPEN_DATEL,
+			C64_POINTER_LIGHTGUN_MAGNUM,
+			C64_POINTER_LIGHTGUN_STACK,
+			C64_POINTER_LIGHTPEN_INKWELL
+		};
+		const int joyportIds[] = {
+			JOYPORT_ID_LIGHTPEN_U,
+			JOYPORT_ID_LIGHTPEN_L,
+			JOYPORT_ID_LIGHTPEN_DATEL,
+			JOYPORT_ID_LIGHTGUN_Y,
+			JOYPORT_ID_LIGHTGUN_L,
+			JOYPORT_ID_LIGHTPEN_INKWELL
+		};
+		int oldDevice = c64SettingsC64PointerDevice;
+		int oldPort = c64SettingsEmulatedMouseC64Port;
+		for (unsigned int i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
+		{
+			di->EmulatedPointerSetDevice(devices[i]);
+			int configuredId = -1;
+			resources_get_int("JoyPort1Device", &configuredId);
+			if (configuredId != joyportIds[i] || !lightpen_enabled
+				|| !di->IsEmulatedLightPenEnabled()
+				|| c64SettingsEmulatedMouseC64Port != 0)
+			{
+				sprintf(failureMsg,
+						"Light pen device %d: joyport=%d expected=%d enabled=%d port=%d",
+						devices[i], configuredId, joyportIds[i], lightpen_enabled,
+						c64SettingsEmulatedMouseC64Port);
+				allPassed = false;
+				break;
+			}
+		}
+		c64SettingsEmulatedMouseC64Port = oldPort;
+		di->EmulatedPointerSetDevice(oldDevice);
+
+		if (allPassed)
+			StepCompleted(8, true, "All light pen and light gun devices select on control port 1");
+		else
+			StepCompleted(8, false, failureMsg);
+	}
+
+	// --- Step 9: Light pen screen-to-canvas coordinate mapping ---
+	if (allPassed)
+	{
+		CViewC64Screen *screen = viewC64->viewC64Screen;
+		int canvasX = -1;
+		int canvasY = -1;
+		int expectedX = di->GetScreenSizeX() / 2;
+		int expectedY = di->GetScreenSizeY() / 2;
+		bool inside = screen->ScreenPositionToViceCanvas(
+			screen->posX + screen->sizeX * 0.5f,
+			screen->posY + screen->sizeY * 0.5f,
+			&canvasX, &canvasY);
+		int outsideX = 0;
+		int outsideY = 0;
+		bool outside = screen->ScreenPositionToViceCanvas(
+			screen->posX - 1.0f, screen->posY - 1.0f,
+			&outsideX, &outsideY);
+		int upperLeftX = -1;
+		int upperLeftY = -1;
+		bool upperLeft = screen->ScreenPositionToViceCanvas(
+			screen->posX, screen->posY, &upperLeftX, &upperLeftY);
+		int lowerRightX = -1;
+		int lowerRightY = -1;
+		bool lowerRight = screen->ScreenPositionToViceCanvas(
+			screen->posX + screen->sizeX - 0.001f,
+			screen->posY + screen->sizeY - 0.001f,
+			&lowerRightX, &lowerRightY);
+		if (!inside || canvasX != expectedX || canvasY != expectedY
+			|| outside || outsideX != -1 || outsideY != -1
+			|| !upperLeft || upperLeftX != 0 || upperLeftY != 0
+			|| !lowerRight || lowerRightX != di->GetScreenSizeX() - 1
+			|| lowerRightY != di->GetScreenSizeY() - 1)
+		{
+			sprintf(failureMsg,
+					"Light pen mapping center=(%d,%d)/(%d,%d), UL=%d:(%d,%d), LR=%d:(%d,%d), outside=%d:(%d,%d)",
+					canvasX, canvasY, expectedX, expectedY,
+					upperLeft, upperLeftX, upperLeftY,
+					lowerRight, lowerRightX, lowerRightY,
+					outside, outsideX, outsideY);
+			allPassed = false;
+			StepCompleted(9, false, failureMsg);
+		}
+		else
+		{
+			StepCompleted(9, true, "Screen corners and center map to canvas; outside maps off-screen");
+		}
+	}
+
+	// --- Step 10: Pointer settings migration and validation ---
+	if (allPassed)
+	{
+		u8 port = 1;
+		int migrated = C64ResolvePointerDeviceSettings(false, C64_POINTER_NONE,
+				true, 3, &port);
+		u8 lightPenPort = 1;
+		int lightPen = C64ResolvePointerDeviceSettings(true, C64_POINTER_LIGHTPEN_DATEL,
+				true, 8, &lightPenPort);
+		u8 invalidPort = 7;
+		int invalid = C64ResolvePointerDeviceSettings(true, C64_POINTER_DEVICE_COUNT + 1,
+				true, 0, &invalidPort);
+		u8 disabledPort = 1;
+		int disabled = C64ResolvePointerDeviceSettings(false, C64_POINTER_LIGHTGUN_MAGNUM,
+				false, 0, &disabledPort);
+
+		if (migrated != C64_POINTER_MOUSE_1351 + 3 || port != 1
+			|| lightPen != C64_POINTER_LIGHTPEN_DATEL || lightPenPort != 0
+			|| invalid != C64_POINTER_NONE || invalidPort != 0
+			|| disabled != C64_POINTER_NONE || disabledPort != 1)
+		{
+			sprintf(failureMsg,
+					"Pointer settings resolution failed: migrated=%d:%d pen=%d:%d invalid=%d:%d disabled=%d:%d",
+					migrated, port, lightPen, lightPenPort,
+					invalid, invalidPort, disabled, disabledPort);
+			allPassed = false;
+			StepCompleted(10, false, failureMsg);
+		}
+		else
+		{
+			StepCompleted(10, true, "Pointer settings migrate, validate, and force Port 1 correctly");
+		}
+	}
+
+	// --- Step 11: DetachEverything ---
 	if (allPassed)
 	{
 		// Should safely detach any cartridges, disks, tapes
 		di->DetachEverything();
 		SYS_Sleep(100);
 
-		StepCompleted(8, true, "DetachEverything executed without crash");
+		StepCompleted(11, true, "DetachEverything executed without crash");
 	}
 
 	// Restore emulator state

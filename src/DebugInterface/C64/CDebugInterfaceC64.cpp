@@ -1350,6 +1350,36 @@ void CDebugInterfaceC64::EmulatedMouseButtonRight(bool isPressed)
 {
 }
 
+void CDebugInterfaceC64::EmulatedPointerSetDevice(int deviceType)
+{
+}
+
+void CDebugInterfaceC64::EmulatedPointerSetPort(int port)
+{
+}
+
+void CDebugInterfaceC64::EmulatedPointerSetPosition(int x, int y, bool onScreen)
+{
+}
+
+void CDebugInterfaceC64::EmulatedPointerButtonLeft(bool isPressed)
+{
+}
+
+void CDebugInterfaceC64::EmulatedPointerButtonRight(bool isPressed)
+{
+}
+
+bool CDebugInterfaceC64::IsEmulatedPointerEnabled()
+{
+	return false;
+}
+
+bool CDebugInterfaceC64::IsEmulatedLightPenEnabled()
+{
+	return false;
+}
+
 CDebuggerApi *CDebugInterfaceC64::GetDebuggerApi()
 {
 	LOGError("CDebugInterfaceC64::GetDebuggerApi: not implemented");

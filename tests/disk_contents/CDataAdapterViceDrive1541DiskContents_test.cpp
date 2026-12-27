@@ -45,10 +45,10 @@ void *lib_calloc(size_t n, size_t s) { return calloc(n, s); }
 void lib_free(const void *p) { free(const_cast<void *>(p)); }
 int log_error(log_t, const char *, ...) { return 0; }
 int log_message(log_t, const char *, ...) { return 0; }
-int util_fpread(FILE *f, void *p, size_t n, off_t offset) {
+int util_fpread(FILE *f, void *p, size_t n, long offset) {
  return fseek(f, offset, SEEK_SET) || fread(p, 1, n, f) != n ? -1 : 0;
 }
-int util_fpwrite(FILE *, const void *, size_t, off_t) { ++writes; return -1; }
+int util_fpwrite(FILE *, const void *, size_t, long) { ++writes; return -1; }
 uint16_t util_le_buf_to_word(uint8_t *p) { return p[0] | (p[1] << 8); }
 uint32_t util_le_buf_to_dword(uint8_t *p) { return p[0] | (p[1]<<8) | (p[2]<<16) | (uint32_t(p[3])<<24); }
 void util_word_to_le_buf(uint8_t *p, uint16_t n) { p[0]=n; p[1]=n>>8; }

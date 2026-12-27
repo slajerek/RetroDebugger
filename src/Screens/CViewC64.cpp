@@ -3421,7 +3421,13 @@ bool CViewC64::DoNotTouchedMove(float x, float y)
 	mouseCursorX = x;
 	mouseCursorY = y;
 
-	if (c64SettingsEmulatedMouseC64Enabled && c64SettingsEmulatedMouseCursorAutoHide)
+	if (debugInterfaceC64->IsEmulatedLightPenEnabled()
+		&& !viewC64Screen->IsInsideView(x, y))
+	{
+		debugInterfaceC64->EmulatedPointerSetPosition(-1, -1, false);
+	}
+
+	if (debugInterfaceC64->IsEmulatedPointerEnabled() && c64SettingsEmulatedMouseCursorAutoHide)
 	{
 		// do not show mouse cursor on mouse move when emulated mouse is autohide or grabbed
 		return false;
@@ -3728,7 +3734,7 @@ void CViewC64::CreateDefaultUIFont()
 		fontConfig.SizePixels = gDefaultFontSize;
 		fontConfig.OversampleH = gDefaultFontOversampling;
 		fontConfig.OversampleV = gDefaultFontOversampling;
-		imFontDefault = io.Fonts->AddFontDefault();
+		imFontDefault = io.Fonts->AddFontDefault(&fontConfig);
 	}
 //	else if (!strcmp(defaultFontPath, "Custom"))
 //	{
@@ -3858,7 +3864,7 @@ void CViewC64::CheckMouseCursorVisibility()
 		}
 		
 		// we are full screen, do we need to grab cursor by emulated mouse?
-		if (c64SettingsEmulatedMouseC64Enabled && guiMain->viewFullScreen == viewC64Screen
+		if (debugInterfaceC64->IsEmulatedPointerEnabled() && guiMain->viewFullScreen == viewC64Screen
 			&& c64SettingsEmulatedMouseCursorAutoHide)
 		{
 			// hide cursor
@@ -3884,7 +3890,7 @@ void CViewC64::CheckMouseCursorVisibility()
 	else
 	{
 		// not fullscreen
-		if (c64SettingsEmulatedMouseC64Enabled && c64SettingsEmulatedMouseCursorAutoHide)
+		if (debugInterfaceC64->IsEmulatedPointerEnabled() && c64SettingsEmulatedMouseCursorAutoHide)
 		{
 			// hide mouse cursor when on c64 screen
 			if (viewC64Screen->IsInsideView(guiMain->mousePosX, guiMain->mousePosY))

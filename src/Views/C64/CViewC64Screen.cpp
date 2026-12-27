@@ -153,7 +153,9 @@ void CViewC64Screen::UpdateRasterCrossFactors()
 bool CViewC64Screen::DoTap(float x, float y)
 {
 	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
-	vice->EmulatedMouseButtonLeft(true);
+	if (!vice->IsEmulatedPointerEnabled())
+		return CViewEmulatorScreen::DoTap(x, y);
+	vice->EmulatedPointerButtonLeft(true);
 	
 //	tx = 0;
 //	ty = 50;
@@ -164,27 +166,41 @@ bool CViewC64Screen::DoTap(float x, float y)
 bool CViewC64Screen::DoFinishTap(float x, float y)
 {
 	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
-	vice->EmulatedMouseButtonLeft(false);
+	if (!vice->IsEmulatedPointerEnabled())
+		return CViewEmulatorScreen::DoFinishTap(x, y);
+	vice->EmulatedPointerButtonLeft(false);
 	return true;
 }
 
 bool CViewC64Screen::DoRightClick(float x, float y)
 {
 	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
-	vice->EmulatedMouseButtonRight(true);
+	if (!vice->IsEmulatedPointerEnabled())
+		return CViewEmulatorScreen::DoRightClick(x, y);
+	vice->EmulatedPointerButtonRight(true);
 	return true;
 }
 
 bool CViewC64Screen::DoFinishRightClick(float x, float y)
 {
 	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
-	vice->EmulatedMouseButtonRight(false);
+	if (!vice->IsEmulatedPointerEnabled())
+		return CViewEmulatorScreen::DoFinishRightClick(x, y);
+	vice->EmulatedPointerButtonRight(false);
 	return true;
 }
 
 bool CViewC64Screen::DoNotTouchedMove(float x, float y)
 {
 	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
+
+	if (vice->IsEmulatedLightPenEnabled())
+	{
+		int canvasX, canvasY;
+		bool inside = ScreenPositionToViceCanvas(x, y, &canvasX, &canvasY);
+		vice->EmulatedPointerSetPosition(canvasX, canvasY, inside);
+		return CViewEmulatorScreen::DoNotTouchedMove(x, y);
+	}
 	
 	if (IsInside(x, y) == false)
 		return false;
@@ -233,6 +249,34 @@ bool CViewC64Screen::DoNotTouchedMove(float x, float y)
 	return CViewEmulatorScreen::DoNotTouchedMove(x, y);
 }
 
+bool CViewC64Screen::ScreenPositionToViceCanvas(float x, float y, int *canvasX, int *canvasY)
+{
+	if (x < posX || y < posY || x >= posX + sizeX || y >= posY + sizeY
+		|| sizeX <= 0.0f || sizeY <= 0.0f)
+	{
+		*canvasX = -1;
+		*canvasY = -1;
+		return false;
+	}
+
+	int canvasWidth = debugInterface->GetScreenSizeX();
+	int canvasHeight = debugInterface->GetScreenSizeY();
+	if (canvasWidth <= 0 || canvasHeight <= 0)
+	{
+		*canvasX = -1;
+		*canvasY = -1;
+		return false;
+	}
+
+	*canvasX = (int)(((x - posX) / sizeX) * canvasWidth);
+	*canvasY = (int)(((y - posY) / sizeY) * canvasHeight);
+	if (*canvasX < 0) *canvasX = 0;
+	if (*canvasY < 0) *canvasY = 0;
+	if (*canvasX >= canvasWidth) *canvasX = canvasWidth - 1;
+	if (*canvasY >= canvasHeight) *canvasY = canvasHeight - 1;
+	return true;
+}
+
 bool CViewC64Screen::DoScrollWheel(float deltaX, float deltaY)
 {
 	return CViewEmulatorScreen::DoFinishTap(deltaX, deltaY);
@@ -243,7 +287,8 @@ bool CViewC64Screen::ShouldAutoHideMouse()
 	if (ImGui::IsPopupOpen("CGuiViewContextMenu"))
 		return false;
 	
-	if (c64SettingsEmulatedMouseC64Enabled)
+	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
+	if (vice->IsEmulatedPointerEnabled())
 	{
 		if (IsInsideView(guiMain->mousePosX, guiMain->mousePosY))
 		{
@@ -259,7 +304,8 @@ bool CViewC64Screen::HasContextMenuItems()
 		return true;
 	
 	// do not show context menu when mouse is enabled (r-click will be used by mouse then)
-	if (c64SettingsEmulatedMouseC64Enabled)
+	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
+	if (vice->IsEmulatedPointerEnabled())
 	{
 		if (IsInsideView(guiMain->mousePosX, guiMain->mousePosY))
 		{
@@ -271,6 +317,7 @@ bool CViewC64Screen::HasContextMenuItems()
 
 CViewC64Screen::~CViewC64Screen()
 {
-	
+	CDebugInterfaceVice *vice = (CDebugInterfaceVice*)viewC64->debugInterfaceC64;
+	if (vice != NULL)
+		vice->EmulatedPointerSetPosition(-1, -1, false);
 }
-

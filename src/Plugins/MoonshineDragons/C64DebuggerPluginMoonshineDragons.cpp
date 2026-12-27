@@ -81,7 +81,7 @@ std::vector<u8> C64DebuggerPluginMoonshineDragons::BuildPRG()
 	// PRG load address: $0801 (little-endian).
 	prg.push_back(0x01); prg.push_back(0x08);
 
-	// BASIC stub "10 SYS 2061" — same shape as the Fireworks plugin.
+	// BASIC stub "10 SYS 2061" — same shape as the other effect plugins.
 	// Resumes at $080D.
 	static const u8 BASIC_STUB[] = {
 		0x0B, 0x08,             // link to next BASIC line ($080B)

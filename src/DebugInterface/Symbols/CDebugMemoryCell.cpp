@@ -253,7 +253,7 @@ CDebugMemoryCell::CDebugMemoryCell(int addr)
 	sb = 0.0f; vb = 0.0f; rb = 0.0f;
 	sa = 0.0f; va = 0.0f; ra = 0.0f;
 	
-	isExecuteCode = false;
+	isExecuteCode.store(false, std::memory_order_relaxed);
 	isExecuteArgument = false;
 	
 	isRead = false;
@@ -277,7 +277,7 @@ CDebugMemoryCell::~CDebugMemoryCell()
 
 void CDebugMemoryCell::ClearDebugMarkers()
 {
-	isExecuteCode = false;
+	isExecuteCode.store(false, std::memory_order_relaxed);
 	isExecuteArgument = false;
 	isRead = false;
 	isWrite = false;
@@ -341,7 +341,7 @@ void CDebugMemoryCell::MarkCellWrite(uint8 value)
 void CDebugMemoryCell::MarkCellWrite(uint8 value, u64 writeCycle, u32 writeFrame, int writePC, int writeRasterLine, int writeRasterCycle)
 {
 	std::lock_guard<std::mutex> guard(readWriteAccessMutex);
-	isExecuteCode = false;
+	isExecuteCode.store(false, std::memory_order_relaxed);
 	isExecuteArgument = false;
 	isWrite = true;
 	
@@ -373,7 +373,7 @@ void CDebugMemoryCell::MarkCellWrite(uint8 value, u64 writeCycle, u32 writeFrame
 
 void CDebugMemoryCell::MarkCellExecuteCode(uint8 opcode, u64 executeCycle, u32 executeFrame)
 {
-	isExecuteCode = true;
+	isExecuteCode.store(true, std::memory_order_relaxed);
 	
 	this->executeCycle = executeCycle;
 	this->executeFrame = executeFrame;
@@ -446,7 +446,7 @@ void CDebugMemoryCell::UpdateCellColors(u8 v, bool showExecutePC, int pc)
 		sa = 1.0f;
 	}
 	
-	if (isExecuteCode)
+	if (isExecuteCode.load(std::memory_order_relaxed))
 	{
 		rr = sr + colorExecuteCodeR2;// + vr;
 		rg = sg + colorExecuteCodeG2;// + vg;

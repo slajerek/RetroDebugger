@@ -15,6 +15,7 @@
 #include "EmulatorsConfig.h"
 #include "CDebugSymbols.h"
 #include "CDebugMemory.h"
+#include "CDebugMemoryCell.h"
 #include "CDebugSymbolsSegment.h"
 #include "CDebugEventsHistory.h"
 #include <string.h>
@@ -150,6 +151,24 @@ void atrd_check_pc_breakpoint(uint16 pc)
 		}
 		debugInterface->UnlockMutex();
 	}
+}
+
+void atrd_check_break_on_unexecuted_code(uint16 pc)
+{
+	CDebugInterfaceAtari *debugInterface = debugInterfaceAtari;
+	if (!debugInterface->IsBreakOnUnexecutedCode())
+		return;
+
+	CSnapshotsManager *snapshots = debugInterface->snapshotsManager;
+	if (snapshots->IsFrameNavigationAwaitingStablePause()
+		|| snapshots->isPerformingSnapshotRestore
+		|| snapshots->IsExternalSnapshotRequestActive()
+		|| snapshots->IsSnapshotOperationInProgress())
+		return;
+
+	CDebugMemoryCell *cell = debugInterface->symbols->memory->GetMemoryCell(pc);
+	if (cell && !cell->isExecuteCode.load(std::memory_order_relaxed))
+		debugInterface->SetDebugMode(DEBUGGER_MODE_PAUSED);
 }
 //
 
@@ -643,4 +662,3 @@ void atrd_mutex_unlock()
 {
 	debugInterfaceAtari->UnlockMutex();
 }
-
