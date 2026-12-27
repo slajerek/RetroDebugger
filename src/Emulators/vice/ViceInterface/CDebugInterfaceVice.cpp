@@ -472,6 +472,31 @@ void CDebugInterfaceVice::DoVSync()
 	ApplyLightPenInput();
 	UpdateSidDataHistory();
 	CDebugInterfaceC64::DoVSync();
+	ServiceBasicCapture();
+}
+
+// VICE thread only. Never wait for a GUI edit, run pending debugger
+// commands at a cycle stop, or use the restore query that can resume VICE.
+void CDebugInterfaceVice::ServiceBasicCapture()
+{
+	if (!basic.capture.Requested() || !ShouldProcessPausedVSync() || !breakpointsMutex->TryLock())
+		return;
+
+	// CSnapshotsManager::LockMutex delegates to this same interface mutex.
+	// It also excludes direct snapshot loads. Do not poll the operation-depth
+	// flag here: it is raised outside that lock to unwind paused drive CPUs.
+	if (!snapshotsManager->snapshotToRestore && !snapshotsManager->isPerformingSnapshotRestore
+		&& !snapshotsManager->IsExternalSnapshotRequestActive()
+		&& !snapshotsManager->IsFrameNavigationAwaitingStablePause())
+	{
+		basic.capture.Publish([this](C64Basic::CImage &image)
+		{
+			GetWholeMemoryMapFromRam(image.ram.data());
+			image.frame = GetEmulationFrameNumber();
+			image.cycle = GetMainCpuCycleCounter();
+		});
+	}
+	UnlockMutex();
 }
 
 void CDebugInterfaceVice::DoFrame()
@@ -488,6 +513,7 @@ void CDebugInterfaceVice::RefreshSync()
 void CDebugInterfaceVice::SetPausedVSyncProcessing(bool isEnabled)
 {
 	processPausedVSync.store(isEnabled, std::memory_order_release);
+	basic.capture.Invalidate();
 }
 
 bool CDebugInterfaceVice::ShouldProcessPausedVSync()
@@ -551,6 +577,7 @@ extern "C" {
 void CDebugInterfaceVice::Shutdown()
 {
 	LOGD("CDebugInterfaceVice::Shutdown");
+	basic.capture.Invalidate();
 
 	pointerInputActive.store(false, std::memory_order_release);
 	lightPenInputSequence.fetch_add(1, std::memory_order_acq_rel);
@@ -1186,6 +1213,7 @@ void CDebugInterfaceVice::ResetSoftSynced()
 
 	keyboard_clear_keymatrix();
 
+	basic.capture.Invalidate();
 	machine_trigger_reset(MACHINE_RESET_MODE_RESET_CPU);
 	this->ResetEmulationFrameCounter();
 	c64d_maincpu_clk = 6;
@@ -1225,6 +1253,7 @@ void CDebugInterfaceVice::ResetHardSynced()
 
 	keyboard_clear_keymatrix();
 
+	basic.capture.Invalidate();
 	machine_trigger_reset(MACHINE_RESET_MODE_POWER_CYCLE);
 	this->ResetEmulationFrameCounter();
 	this->ClearHistory();
@@ -2494,12 +2523,18 @@ extern "C" {
 
 void CDebugInterfaceVice::SetByteC64(uint16 addr, uint8 val)
 {
+	std::shared_lock<std::shared_mutex> edit(basic.capture.edits);
 	c64d_mem_write_c64(addr, val);
+	if (GetDebugMode() == DEBUGGER_MODE_PAUSED)
+		basic.capture.Invalidate();
 }
 
 void CDebugInterfaceVice::SetByteToRamC64(uint16 addr, uint8 val)
 {
+	std::shared_lock<std::shared_mutex> edit(basic.capture.edits);
 	c64d_mem_ram_write_c64(addr, val);
+	if (GetDebugMode() == DEBUGGER_MODE_PAUSED)
+		basic.capture.Invalidate();
 }
 
 ///////
@@ -3052,7 +3087,10 @@ void CDebugInterfaceVice::GetMemoryFromRamDrive1541(uint8 *buffer, int addrStart
 
 void CDebugInterfaceVice::FillC64Ram(uint16 addr, uint16 size, uint8 value)
 {
+	std::shared_lock<std::shared_mutex> edit(basic.capture.edits);
 	c64d_mem_ram_fill_c64(addr, size, value);
+	if (GetDebugMode() == DEBUGGER_MODE_PAUSED)
+		basic.capture.Invalidate();
 }
 
 
@@ -3463,6 +3501,7 @@ static void load_snapshot_trap(uint16_t addr, void *v)
 	}
 	fclose(fp);
 	
+	debugInterfaceVice->basic.capture.Invalidate();
 	gSoundEngine->LockMutex("load_snapshot_trap");
 
 	if (c64_snapshot_read(filePath, 0, 1, 1, 1, 1) < 0)
@@ -3523,6 +3562,7 @@ bool CDebugInterfaceVice::LoadFullSnapshot(char *filePath)
 	strcpy(buf, filePath);
 	
 	this->machineType = MACHINE_TYPE_LOADING_SNAPSHOT;
+	basic.capture.Invalidate();
 	debugInterfaceVice->numEmulationFPS = 1;
 
 	interrupt_maincpu_trigger_trap(load_snapshot_trap, buf);
@@ -3580,6 +3620,7 @@ bool CDebugInterfaceVice::LoadFullSnapshot(CByteBuffer *byteBuffer)
 	LOGD("LoadFullSnapshot");
 	debugInterfaceVice->LockMutex();
 	snapshotsManager->InvalidateFrameNavigation("snapshot_load");
+	basic.capture.Invalidate();
 	gSoundEngine->LockMutex("LoadFullSnapshot");
 
 	int ret = c64_snapshot_read_from_memory(1, 1, 1, 1, 1, 1, byteBuffer->data, byteBuffer->length);
@@ -3613,6 +3654,7 @@ bool CDebugInterfaceVice::LoadChipsSnapshotSynced(CByteBuffer *byteBuffer)
 	// Same reason as the save path -- see SaveFullSnapshotSynced().
 	CSnapshotsManager::CSnapshotOperationScope snapshotScope(snapshotsManager);
 	debugInterfaceVice->LockMutex();
+	basic.capture.Invalidate();
 	gSoundEngine->LockMutex("LoadChipsSnapshotSynced");
 
 	int ret = c64_snapshot_read_from_memory(1, 0, 0, 0, 0, 0, byteBuffer->data, byteBuffer->length);

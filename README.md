@@ -43,6 +43,26 @@ https://sourceforge.net/p/c64-debugger/code/ci/master/tree/MTEngine/Assets/READM
 
 Note that you can right-click now on some of the views to display context menu.
 
+## C64 BASIC Variable List
+
+To inspect a Commodore BASIC V2 program while it runs or is paused in VICE,
+open **C64 > C64 BASIC Variable List**.  Right-click a row to adjust **Font
+Size** for this view, or a column heading to change the columns.  Click an
+array name to choose an element, or an address to see its bytes in the memory dump.
+This does not change the program.  A sample can fall partway through a BASIC
+statement.  **No slot** means the name occurs in the program but has no
+allocated value in this sample.
+
+**Reads** and **Writes** count distinct BASIC lines, not executions.  Click
+a count for line numbers and links to their tokenized bytes.  Array counts
+cover the whole array.  `3+` means at least three known lines and `?` means
+unknown.  The list does not infer accesses through machine code or addresses.
+
+Use **Save as...** to keep comments and array selections in a JSON file
+before quitting.  **Open...** checks the program text and start address
+against a fresh sample, then replaces the current notes.  Save any comments
+you want to keep first.  Use **Review** to accept or reject suggested comments.
+
 # How to compile
 
 Code is based on MTEngineSDL.

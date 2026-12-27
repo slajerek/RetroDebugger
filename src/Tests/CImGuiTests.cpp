@@ -18,6 +18,9 @@
 #include "CLayoutManager.h"
 #include "CDebugInterface.h"
 #include "CDebugInterfaceC64.h"
+#include "CDebugInterfaceVice.h"
+#include "DebuggerDefs.h"
+#include "SYS_Funct.h"
 #include "CDebugInterfaceAtari.h"
 #include "CDebugInterfaceNes.h"
 #include "CDebugSymbolsC64.h"
@@ -731,6 +734,79 @@ void RegisterRetroDebuggerTests(ImGuiTestEngine *engine)
 
 			ctx->Yield(10);  // let cleanup settle
 		};
+
+	ImGuiTest *tBasic = IM_REGISTER_TEST(engine, "ui", "c64_basic_variable_list");
+	tBasic->TestFunc = [](ImGuiTestContext *ctx)
+	{
+		auto *di = static_cast<CDebugInterfaceVice *>(viewC64->debugInterfaceC64);
+		IM_CHECK(di != nullptr);
+		const char *name = "C64 BASIC Variable List";
+		CGuiView *view = FindViewByName(di, name);
+		IM_CHECK(view != nullptr);
+		bool running = di->isRunning;
+		if (!running)
+		{
+			viewC64->StartEmulationThread(di);
+			SYS_Sleep(2000);
+		}
+		IM_CHECK(di->isRunning);
+		bool visible = view->visible;
+		auto mode = di->GetDebugMode();
+		auto &session = di->basic;
+		auto notes = session.notes;
+		auto selection = session.selected;
+		view->SetVisible(true);
+		ctx->Yield(4);
+		ctx->WindowFocus(name);
+		auto waitForImage = [&]()
+		{
+			uint64_t before = session.generation;
+			for (int i = 0; i < 120 && session.generation == before; i++) ctx->Yield();
+			return session.generation > before;
+		};
+		bool refreshed = waitForImage() && di->GetDebugMode() == mode;
+		if (mode != DEBUGGER_MODE_PAUSED) di->PauseEmulationBlockedWait();
+		ctx->Yield(3);
+		uint64_t cycle = di->GetMainCpuCycleCounter();
+
+		// A small paused fixture avoids assuming BASIC is at READY after other tests.
+		// Restore all touched bytes before checking the results or resuming.
+		std::vector<std::pair<int, uint8_t>> saved;
+		auto put = [&](int at, uint8_t value)
+		{
+			saved.emplace_back(at, di->GetByteFromRamC64(at));
+			di->SetByteToRamC64(at, value);
+		};
+		// 10 A=A+1 and a seven-byte float record for A=7.
+		const uint8_t program[] = {0x0B, 8, 10, 0, 'A', 0xB2, 'A', 0xAA, '1', 0, 0, 0, 'A', 0, 0x83, 0x60, 0, 0, 0};
+		const uint8_t pointers[] = {1, 8, 13, 8, 20, 8, 20, 8, 0, 0xA0};
+		for (int i = 0; i < (int)sizeof(program); i++) put(0x0801 + i, program[i]);
+		for (int i = 0; i < (int)sizeof(pointers); i++) put(0x2B + i, pointers[i]);
+		put(0x37, 0);
+		put(0x38, 0xA0);
+		bool sampled = waitForImage() && session.IsCurrent() && session.image.cycle == cycle;
+		ImGuiTable *table = FindActiveTableInWindow(view->imGuiWindow, "##BasicVariables");
+		bool rendered = table && table->ColumnsCount == 7 && table->CurrentRow == 1;
+		C64Basic::CValue value;
+		bool decoded = sampled && session.tables.records.count("A")
+			&& C64Basic::ReadValue(session.image.ram, session.tables.records.at("A"), {}, value)
+			&& value.number == 7 && value.address == 0x080F;
+		put(0x0810, 0x40);
+		bool edited = waitForImage() && session.IsCurrent() && session.image.ram[0x0810] == 0x40;
+		bool stayedPaused = di->GetDebugMode() == DEBUGGER_MODE_PAUSED && di->GetMainCpuCycleCounter() == cycle;
+		for (auto it = saved.rbegin(); it != saved.rend(); ++it) di->SetByteToRamC64(it->first, it->second);
+		session.notes = notes;
+		session.selected = selection;
+		view->SetVisible(visible);
+		if (mode != DEBUGGER_MODE_PAUSED) di->SetDebugMode(mode);
+		if (!running) viewC64->StopEmulationThread(di);
+		IM_CHECK(refreshed);
+		IM_CHECK(sampled);
+		IM_CHECK(rendered);
+		IM_CHECK(decoded);
+		IM_CHECK(edited);
+		IM_CHECK(stayedPaused);
+	};
 
 	ImGuiTest *tMemBpEnter = IM_REGISTER_TEST(engine, "ui", "memory_breakpoint_enter_creates");
 	tMemBpEnter->TestFunc = [](ImGuiTestContext *ctx)

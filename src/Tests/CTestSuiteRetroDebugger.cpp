@@ -5,6 +5,7 @@
 #include "CTestVicEditorZoom.h"
 #include "CTestVicEditorCursor.h"
 #include "CTestOpenAllViews.h"
+#include "CTestC64BasicVariables.h"
 #include "CTestStackAnnotation.h"
 #include "CTestAutoloadD64.h"
 #include "CTestDiskDetach.h"
@@ -98,6 +99,7 @@ void CTestSuiteRegisterRetroDebuggerTests(std::vector<std::unique_ptr<CTest> > &
 	tests.push_back(std::make_unique<CTestVicEditorZoom>());
 	tests.push_back(std::make_unique<CTestVicEditorCursor>());
 	tests.push_back(std::make_unique<CTestOpenAllViews>());
+	tests.push_back(std::make_unique<CTestC64BasicVariables>());
 	tests.push_back(std::make_unique<CTestStackAnnotation>());
 	// TODO(autoload-d64): Re-enable once the cold-reset fastloader wedge
 	// in bitbreaker.d64 is fixed. The test reliably reproduces the bug

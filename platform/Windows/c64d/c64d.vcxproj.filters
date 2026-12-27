@@ -2790,6 +2790,9 @@
     <ClCompile Include="..\..\..\src\Tests\CTestOpenAllViews.cpp">
       <Filter>Source Files\src\Tests</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\..\src\Tests\CTestC64BasicVariables.cpp">
+      <Filter>Source Files\src\Tests</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\..\src\Tests\CTestStackAnnotation.cpp">
       <Filter>Source Files\src\Tests</Filter>
     </ClCompile>
@@ -4426,6 +4429,18 @@
       <Filter>Source Files\src\Views\C64\AllGraphics</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64KeyMap.cpp">
+      <Filter>Source Files\src\Views</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicData.cpp">
+      <Filter>Source Files\src\Views</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicReferences.cpp">
+      <Filter>Source Files\src\Views</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicSession.cpp">
+      <Filter>Source Files\src\Views</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\..\src\Views\C64\CViewC64BasicVariableList.cpp">
       <Filter>Source Files\src\Views</Filter>
     </ClCompile>
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64MemoryBank.cpp">
@@ -7359,6 +7374,9 @@
     <ClInclude Include="..\..\..\src\Tests\CTestOpenAllViews.h">
       <Filter>Source Files\src\Tests</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\src\Tests\CTestC64BasicVariables.h">
+      <Filter>Source Files\src\Tests</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\..\src\Tests\CTestStackAnnotation.h">
       <Filter>Source Files\src\Tests</Filter>
     </ClInclude>
@@ -9100,6 +9118,18 @@
       <Filter>Source Files\src\Views\C64\AllGraphics</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64KeyMap.h">
+      <Filter>Source Files\src\Views</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicCapture.h">
+      <Filter>Source Files\src\Views</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicData.h">
+      <Filter>Source Files\src\Views</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicSession.h">
+      <Filter>Source Files\src\Views</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\src\Views\C64\CViewC64BasicVariableList.h">
       <Filter>Source Files\src\Views</Filter>
     </ClInclude>
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64MemoryBank.h">

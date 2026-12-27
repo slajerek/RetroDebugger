@@ -52,6 +52,7 @@ extern "C"{
 #include "CViewDataMonitor.h"
 #include "CViewDataPlot.h"
 #include "CViewDataWatch.h"
+#include "CViewC64BasicVariableList.h"
 #include "CViewDataMap.h"
 #include "CViewDisassembly.h"
 #include "CViewC64Disassembly.h"
@@ -1288,6 +1289,11 @@ void CViewC64::InitViceViews()
 	viewC64MemoryPlot->visible = false;
 	AddEmulatorMenuItemView(debugInterfaceC64, viewC64MemoryDataWatch);
 	viewC64MemoryDataWatch->visible = false;
+
+	auto *basicVariables = new CViewC64BasicVariableList("C64 BASIC Variable List", 100, 100, posZ, 820, 460,
+														   static_cast<CDebugInterfaceVice *>(debugInterfaceC64)->basic);
+	AddEmulatorMenuItemView(debugInterfaceC64, basicVariables);
+	basicVariables->visible = false;
 	AddEmulatorMenuItemView(debugInterfaceC64, viewC64MemoryMap);
 
 	AddEmulatorMenuItemView(debugInterfaceC64, viewC64MemoryBank);
