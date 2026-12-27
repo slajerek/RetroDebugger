@@ -34,6 +34,10 @@
 		20572204666742A5AE157900 /* ../datasette/datasette-sound.c in Sources */ = {isa = PBXBuildFile; fileRef = BACF0986F5D647A2896B65CE /* ../datasette/datasette-sound.c */; };
 		22FAE3D3C84343049AA4F9CE /* spaceballs.c in Sources */ = {isa = PBXBuildFile; fileRef = 4D1F56D64C3848C9815C85E2 /* spaceballs.c */; };
 		25EE6F5D675B6C0146723DD5 /* CTestViceViciiHooks.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 18E30711A4D8FFFC7A8DC2B4 /* CTestViceViciiHooks.cpp */; };
+		C64BA51CE4A998ADEAB00100 /* C64BasicData.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C64BA51CE4A998ADEAB00000 /* C64BasicData.cpp */; };
+		C64BA51CE4A998ADEAB00101 /* C64BasicReferences.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C64BA51CE4A998ADEAB00001 /* C64BasicReferences.cpp */; };
+		C64BA51CE4A998ADEAB00102 /* C64BasicSession.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C64BA51CE4A998ADEAB00002 /* C64BasicSession.cpp */; };
+		C64BA51CE4A998ADEAB00103 /* CViewC64BasicVariableList.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C64BA51CE4A998ADEAB00003 /* CViewC64BasicVariableList.cpp */; };
 		29D17E806D66D9B227B1C8BE /* CViewC64MemoryBank.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 681D899FB87330853D12B799 /* CViewC64MemoryBank.cpp */; };
 		3798B126322541060411AA49 /* CTestViceDrive1541.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 67EB1A891226106E065D612A /* CTestViceDrive1541.cpp */; };
 		3825BB802554CB2F84837BD6 /* CViewGT2SongSettings.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FF5E8A01C8D64E2A7F780CD7 /* CViewGT2SongSettings.cpp */; };
@@ -1424,6 +1428,7 @@
 		DDS10000000000000001 /* CTestDataDumpSelection.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DDS10000000000000002 /* CTestDataDumpSelection.cpp */; };
 		DE41676BEBB82A2D57FDC439 /* video-render-rgbi.c in Sources */ = {isa = PBXBuildFile; fileRef = 7291E98CF8736BD2C610B903 /* video-render-rgbi.c */; };
 		DFWSPEC000000000001 /* CTestDefaultWorkspaceSpecs.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DFWSPEC000000000002 /* CTestDefaultWorkspaceSpecs.cpp */; };
+		C64BA51CE4A998ADEAB00120 /* CTestC64BasicVariables.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C64BA51CE4A998ADEAB00020 /* CTestC64BasicVariables.cpp */; };
 		E3B8C65B043CD787F177A5D2 /* CTestStackAnnotation.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0F2139DC64F1469C4DC2B72 /* CTestStackAnnotation.cpp */; };
 		E544EFBA03E94FDE8E139056 /* userport_diag_pin.c in Sources */ = {isa = PBXBuildFile; fileRef = 8208218B9364469EADA3E9FB /* userport_diag_pin.c */; };
 		E71F42CE0A6F7EA5A1F93B78 /* CTestEmulatorStartup.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C16C4186DF828B69D9C07164 /* CTestEmulatorStartup.cpp */; };
@@ -4164,9 +4169,17 @@
 		5D51D0000000000000000011 /* CTestGT2SidRegisters.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestGT2SidRegisters.h; path = ../../src/Tests/CTestGT2SidRegisters.h; sourceTree = "<group>"; };
 		640F56085775A00061084114 /* CRenderShaderCRTMonitorMetal.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; name = CRenderShaderCRTMonitorMetal.mm; path = ../../platform/MacOS/src.MacOS/Shaders/CRenderShaderCRTMonitorMetal.mm; sourceTree = SOURCE_ROOT; };
 		67EB1A891226106E065D612A /* CTestViceDrive1541.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestViceDrive1541.cpp; path = ../../src/Tests/CTestViceDrive1541.cpp; sourceTree = "<group>"; };
+		C64BA51CE4A998ADEAB00000 /* C64BasicData.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "$(SRCROOT)/../../src/Views/C64/C64BasicData.cpp"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00001 /* C64BasicReferences.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "$(SRCROOT)/../../src/Views/C64/C64BasicReferences.cpp"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00002 /* C64BasicSession.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "$(SRCROOT)/../../src/Views/C64/C64BasicSession.cpp"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00003 /* CViewC64BasicVariableList.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "$(SRCROOT)/../../src/Views/C64/CViewC64BasicVariableList.cpp"; sourceTree = "<absolute>"; };
 		681D899FB87330853D12B799 /* CViewC64MemoryBank.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = "$(SRCROOT)/../../src/Views/C64/CViewC64MemoryBank.cpp"; sourceTree = "<absolute>"; };
 		7291E98CF8736BD2C610B903 /* video-render-rgbi.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = "$(SRCROOT)/../../src/Emulators/vice/video/video-render-rgbi.c"; sourceTree = "<absolute>"; };
 		7306DDDCAF163CFAF0564969 /* CTestSnapshotBoundary.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestSnapshotBoundary.h; path = ../../src/Tests/CTestSnapshotBoundary.h; sourceTree = "<group>"; };
+		C64BA51CE4A998ADEAB00010 /* C64BasicCapture.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Views/C64/C64BasicCapture.h"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00011 /* C64BasicData.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Views/C64/C64BasicData.h"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00012 /* C64BasicSession.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Views/C64/C64BasicSession.h"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00013 /* CViewC64BasicVariableList.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Views/C64/CViewC64BasicVariableList.h"; sourceTree = "<absolute>"; };
 		731097FF510E196CDB32601F /* CViewC64MemoryBank.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Views/C64/CViewC64MemoryBank.h"; sourceTree = "<absolute>"; };
 		7394243CF375410BB005A81E /* archdep_tick.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = "$(SRCROOT)/../../src/Emulators/vice/arch/archdep_tick.c"; sourceTree = "<absolute>"; };
 		77051290644E4AFAAFD444C7 /* userport_ps2mouse.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = "$(SRCROOT)/../../src/Emulators/vice/userport/userport_ps2mouse.c"; sourceTree = "<absolute>"; };
@@ -4420,6 +4433,7 @@
 		BACF0986F5D647A2896B65CE /* ../datasette/datasette-sound.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = "../datasette/datasette-sound.c"; sourceTree = "<group>"; };
 		BD72259FD2BE498AB654919C /* fakesid.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Emulators/vice/sid/fakesid.h"; sourceTree = "<absolute>"; };
 		BD87A720941C73591630A7A0 /* CViewGT2InstrumentsBrowser.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Plugins/GoatTracker/CViewGT2InstrumentsBrowser.h"; sourceTree = "<absolute>"; };
+		C64BA51CE4A998ADEAB00020 /* CTestC64BasicVariables.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestC64BasicVariables.cpp; path = ../../src/Tests/CTestC64BasicVariables.cpp; sourceTree = "<group>"; };
 		C0F2139DC64F1469C4DC2B72 /* CTestStackAnnotation.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestStackAnnotation.cpp; path = ../../src/Tests/CTestStackAnnotation.cpp; sourceTree = "<group>"; };
 		C16C4186DF828B69D9C07164 /* CTestEmulatorStartup.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestEmulatorStartup.cpp; path = ../../src/Tests/CTestEmulatorStartup.cpp; sourceTree = "<group>"; };
 		C16C4187DF828B69D9C07165 /* CTestVicEditorZoom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestVicEditorZoom.cpp; path = ../../src/Tests/CTestVicEditorZoom.cpp; sourceTree = "<group>"; };
@@ -4473,6 +4487,7 @@
 		E28FFCB04F0DCA5D47C26C95 /* render2x4rgbi.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "$(SRCROOT)/../../src/Emulators/vice/video/render2x4rgbi.h"; sourceTree = "<absolute>"; };
 		E5CE18301E458BDFEBAC72F3 /* CTestViceCpuHooks.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestViceCpuHooks.h; path = ../../src/Tests/CTestViceCpuHooks.h; sourceTree = "<group>"; };
 		E63A8B4D2F1C7E9A0D5B3F71 /* CTestOpenAllViews.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestOpenAllViews.cpp; path = ../../src/Tests/CTestOpenAllViews.cpp; sourceTree = "<group>"; };
+		C64BA51CE4A998ADEAB00030 /* CTestC64BasicVariables.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestC64BasicVariables.h; path = ../../src/Tests/CTestC64BasicVariables.h; sourceTree = "<group>"; };
 		E69929ED07393D97C315B889 /* CTestStackAnnotation.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestStackAnnotation.h; path = ../../src/Tests/CTestStackAnnotation.h; sourceTree = "<group>"; };
 		E721F7915ED100746642B000 /* CTestViceBreakpoints.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = CTestViceBreakpoints.cpp; path = ../../src/Tests/CTestViceBreakpoints.cpp; sourceTree = "<group>"; };
 		EA276C82DCA67D5FF1002409 /* CTestViceSnapshot.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = CTestViceSnapshot.h; path = ../../src/Tests/CTestViceSnapshot.h; sourceTree = "<group>"; };
@@ -5139,7 +5154,15 @@
 				41CE4AFC2BD18B86008A2147 /* CViewC64BreakpointsIrq.h */,
 				41D4AEAE23AA0F1100A54EB2 /* CViewC64StateREU.cpp */,
 				41D4AEAF23AA0F1100A54EB2 /* CViewC64StateREU.h */,
+				C64BA51CE4A998ADEAB00000 /* C64BasicData.cpp */,
+				C64BA51CE4A998ADEAB00001 /* C64BasicReferences.cpp */,
+				C64BA51CE4A998ADEAB00002 /* C64BasicSession.cpp */,
+				C64BA51CE4A998ADEAB00003 /* CViewC64BasicVariableList.cpp */,
 				681D899FB87330853D12B799 /* CViewC64MemoryBank.cpp */,
+				C64BA51CE4A998ADEAB00010 /* C64BasicCapture.h */,
+				C64BA51CE4A998ADEAB00011 /* C64BasicData.h */,
+				C64BA51CE4A998ADEAB00012 /* C64BasicSession.h */,
+				C64BA51CE4A998ADEAB00013 /* CViewC64BasicVariableList.h */,
 				731097FF510E196CDB32601F /* CViewC64MemoryBank.h */,
 				41D4AEB023AA0F1100A54EB2 /* CViewC64StateSID.cpp */,
 				41D4AEB123AA0F1100A54EB2 /* CViewC64StateSID.h */,
@@ -8426,7 +8449,9 @@
 				B93C4E2D6FA05B8C9D1E2F30 /* CTestVicEditorCursor.h */,
 				D04D5F3E7AB16C9DAE2F3041 /* CTestVicEditorCursor.cpp */,
 				E63A8B4D2F1C7E9A0D5B3F71 /* CTestOpenAllViews.cpp */,
+				C64BA51CE4A998ADEAB00030 /* CTestC64BasicVariables.h */,
 				E69929ED07393D97C315B889 /* CTestStackAnnotation.h */,
+				C64BA51CE4A998ADEAB00020 /* CTestC64BasicVariables.cpp */,
 				C0F2139DC64F1469C4DC2B72 /* CTestStackAnnotation.cpp */,
 				D6402D64A004B004C004D004 /* CTestAutoloadD64.h */,
 				C6402D64A003B003C003D003 /* CTestAutoloadD64.cpp */,
@@ -8764,6 +8789,7 @@
 				E71F42CF0A6F7EA5A1F93B79 /* CTestVicEditorZoom.cpp in Sources */,
 				A82B3D1C5E9F4A7B8C0D1E2F /* CTestVicEditorCursor.cpp in Sources */,
 				F7A2B83E9D0C4F6A1E5B7D3C /* CTestOpenAllViews.cpp in Sources */,
+				C64BA51CE4A998ADEAB00120 /* CTestC64BasicVariables.cpp in Sources */,
 				E3B8C65B043CD787F177A5D2 /* CTestStackAnnotation.cpp in Sources */,
 				A6402D64A001B001C001D001 /* CTestAutoloadD64.cpp in Sources */,
 				A6402E75B001B001C001D001 /* CTestViceRewindWhileRunning.cpp in Sources */,
@@ -10082,6 +10108,10 @@
 				41E5CE6324363BA90018F049 /* CViewEmulationCounters.cpp in Sources */,
 				41C84BC523C61830007C0889 /* CViewC64StateCPU.cpp in Sources */,
 				41C84BC623C61830007C0889 /* CViewC64StateREU.cpp in Sources */,
+				C64BA51CE4A998ADEAB00100 /* C64BasicData.cpp in Sources */,
+				C64BA51CE4A998ADEAB00101 /* C64BasicReferences.cpp in Sources */,
+				C64BA51CE4A998ADEAB00102 /* C64BasicSession.cpp in Sources */,
+				C64BA51CE4A998ADEAB00103 /* CViewC64BasicVariableList.cpp in Sources */,
 				29D17E806D66D9B227B1C8BE /* CViewC64MemoryBank.cpp in Sources */,
 				41E9501F26442911008A842C /* C64SpriteHires.cpp in Sources */,
 				41E5CE5A2436360A0018F049 /* altirra_5200_os.c in Sources */,

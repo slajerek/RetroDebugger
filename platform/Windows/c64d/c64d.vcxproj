@@ -1526,6 +1526,7 @@
     <ClCompile Include="..\..\..\src\Tests\CTestVicEditorZoom.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CTestVicEditorCursor.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CTestOpenAllViews.cpp" />
+    <ClCompile Include="..\..\..\src\Tests\CTestC64BasicVariables.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CTestStackAnnotation.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CTestMemoryAccessTiming.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CTestViceCpuHooks.cpp" />
@@ -1586,6 +1587,10 @@
     <ClCompile Include="..\..\..\src\Tests\CTestDefaultWorkspaceSpecs.cpp" />
     <ClCompile Include="..\..\..\src\Tests\CImGuiTests.cpp" />
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64KeyMap.cpp" />
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicData.cpp" />
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicReferences.cpp" />
+    <ClCompile Include="..\..\..\src\Views\C64\C64BasicSession.cpp" />
+    <ClCompile Include="..\..\..\src\Views\C64\CViewC64BasicVariableList.cpp" />
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64MemoryBank.cpp" />
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64Screen.cpp" />
     <ClCompile Include="..\..\..\src\Views\C64\CViewC64ScreenViewfinder.cpp" />
@@ -3126,6 +3131,7 @@
     <ClInclude Include="..\..\..\src\Tests\CTestVicEditorZoom.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestVicEditorCursor.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestOpenAllViews.h" />
+    <ClInclude Include="..\..\..\src\Tests\CTestC64BasicVariables.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestStackAnnotation.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestMemoryAccessTiming.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestViceCpuHooks.h" />
@@ -3180,6 +3186,10 @@
     <ClInclude Include="..\..\..\src\Tests\CTestAutoloadD64.h" />
     <ClInclude Include="..\..\..\src\Tests\CTestViceRewindWhileRunning.h" />
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64KeyMap.h" />
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicCapture.h" />
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicData.h" />
+    <ClInclude Include="..\..\..\src\Views\C64\C64BasicSession.h" />
+    <ClInclude Include="..\..\..\src\Views\C64\CViewC64BasicVariableList.h" />
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64MemoryBank.h" />
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64Screen.h" />
     <ClInclude Include="..\..\..\src\Views\C64\CViewC64ScreenViewfinder.h" />

@@ -2,6 +2,7 @@
 #define _CDebugInterfaceVice_H_
 
 #include "CDebugInterfaceC64.h"
+#include "C64BasicSession.h"
 #include "ViceWrapper.h"
 #include "SYS_Threading.h"
 #include "CPool.h"
@@ -101,6 +102,8 @@ public:
 	virtual void RestartAudio();
 	void SetPausedVSyncProcessing(bool isEnabled);
 	bool ShouldProcessPausedVSync();
+	void ServiceBasicCapture();
+	C64Basic::CSession basic;
 	std::atomic<bool> processPausedVSync;
 
 	virtual uint8 *GetCharRom();

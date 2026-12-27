@@ -1819,6 +1819,7 @@ void c64d_debug_pause_check(int allowRestore)
 		if (!pauseRefreshDone)
 		{
 			pauseRefreshDone = 1;
+			debugInterfaceVice->basic.capture.Invalidate();
 
 			// Refresh all completed lines + current partial line into the producer
 			// buffer, then publish for the render thread to pick up via triple-buffer.
@@ -1913,6 +1914,7 @@ void c64d_debug_pause_check(int allowRestore)
 					if (allowRestore)
 						debugInterfaceVice->snapshotsManager->NotifyFrameNavigationPaused();
 
+					debugInterfaceVice->ServiceBasicCapture();
 					if (debugInterfaceVice->ShouldProcessPausedVSync())
 					{
 						// Process audio while debugger-paused. When the C64 emulator is
