@@ -8,12 +8,15 @@
 #include "SYS_Funct.h"
 #include "DebuggerDefs.h"
 #include "C64SettingsStorage.h"
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <future>
 
 extern "C"
 {
 #include "ViceWrapper.h"
+#include "interrupt.h"
 #include "resources.h"
 #include "joyport.h"
 #include "lightpen.h"
@@ -52,6 +55,7 @@ void CTestVicePeripherals::Run(ITestCallback *cb)
 		return;
 	}
 
+	const u8 savedDebugMode = di->GetDebugMode();
 	di->PauseEmulationBlockedWait();
 
 	bool allPassed = true;
@@ -321,16 +325,36 @@ void CTestVicePeripherals::Run(ITestCallback *cb)
 	// --- Step 11: DetachEverything ---
 	if (allPassed)
 	{
-		// Should safely detach any cartridges, disks, tapes
+		// Queue both traps while paused.  VICE runs them in order before
+		// processing the reset requested by DetachEverything.
+		auto *completion = new std::promise<void>();
+		auto detached = completion->get_future();
 		di->DetachEverything();
-		SYS_Sleep(100);
+		interrupt_maincpu_trigger_trap([](uint16_t, void *data) {
+			// The trap owns the promise even if the test times out.
+			auto *done = static_cast<std::promise<void> *>(data);
+			done->set_value();
+			delete done;
+		}, completion);
+		di->SetDebugMode(DEBUGGER_MODE_RUNNING);
 
-		StepCompleted(11, true, "DetachEverything executed without crash");
+		if (detached.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+		{
+			allPassed = false;
+			sprintf(failureMsg, "Step 11 FAIL: timed out waiting for the DetachEverything trap");
+			StepCompleted(11, false, failureMsg);
+		}
+		else
+		{
+			StepCompleted(11, true, "DetachEverything trap completed");
+		}
 	}
 
 	// Restore emulator state
 	if (!wasRunning)
 		viewC64->StopEmulationThread(di);
+	else
+		di->SetDebugMode(savedDebugMode);
 
 	if (allPassed)
 		TestCompleted(true, "Peripherals verified: cartridge, REU, datasette, drive, dirty flags, input");
