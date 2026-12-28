@@ -9,6 +9,7 @@
 #include "SYS_Defs.h"
 #include "RetroDebuggerEmbeddedData.h"
 #include "CTestSuiteRetroDebugger.h"
+#include "CTestMCPBridge.h"
 #include "CTestRunner.h"
 #include "VID_Main.h"
 #include "SYS_CommandLine.h"
@@ -526,6 +527,9 @@ void MT_Render()
 			}
 		}
 	}
+
+	if (sSuiteTestScheduled && VID_IsRenderThread() && !VID_IsModalFrame())
+		CTestMCPGuiControl::PollCompletion();
 
 	// MCP server auto-start from saved settings (when user toggled it on
 	// via Settings > Remote menu). Only start once, on the first render frame

@@ -6,6 +6,7 @@
 #include "CViewC64.h"
 #include "C64SettingsStorage.h"
 #include "SYS_Main.h"
+#include "VID_Main.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -1119,8 +1120,12 @@ void CTestMCPBridge::Cancel()
 	isRunning = false;
 }
 
+// Only the render thread starts the CLI test and polls its result.
+static CTestMCPGuiControl *pendingGuiTest = nullptr;
+
 CTestMCPGuiControl::~CTestMCPGuiControl()
 {
+	if (pendingGuiTest == this) pendingGuiTest = nullptr;
 	if (worker.joinable()) worker.join();
 }
 
@@ -1134,15 +1139,38 @@ void CTestMCPGuiControl::Run(ITestCallback *cb)
 	callback = cb;
 	isRunning = true;
 	cancelled = false;
-	if (worker.joinable()) worker.join();
-	worker = std::thread([this]() { RunEndpointTest(); });
+	// Refusal checks need no frames.  Don't depend on another render in
+	// headless mode: Metal may block on a hidden window's nextDrawable.
+	if (gHeadlessMode)
+	{
+		RunEndpointTest();
+		ReportResult();
+		return;
+	}
+
+	pendingGuiTest = this;
+	worker = std::thread([this]() {
+		// CViewC64's one-shot startup thread queues focus on the emulator
+		// screen.  Let that task enter the UI queue before we open a popup.
+		SYS_JoinThread(viewC64);
+		RunEndpointTest();
+		ready = true;
+	});
+}
+
+void CTestMCPGuiControl::PollCompletion()
+{
+	CTestMCPGuiControl *test = pendingGuiTest;
+	if (!test || !test->ready) return;
+	pendingGuiTest = nullptr;
+	test->worker.join();
+	if (!test->cancelled) test->ReportResult();
 }
 
 void CTestMCPGuiControl::RunEndpointTest()
 {
 	CDebuggerServer *server = nullptr;
 	int createdAddress = -1;
-	std::string failure;
 	auto endpoint = [&](const char *name, const json &args) -> json
 	{
 		std::unique_ptr<std::vector<char>> bytes(server->RunEndpointFunction(name, "", args, nullptr, 0));
@@ -1200,7 +1228,7 @@ void CTestMCPGuiControl::RunEndpointTest()
 			for (const char *name : {"show", "capture"})
 				if (endpoint("gui/control", {{"action", name}, {"target", "c64.memory_breakpoints"}}).value("status", 0) != HTTP_SERVICE_UNAVAILABLE)
 					throw std::runtime_error("Unavailable GUI action was not refused");
-			TestSkipped("GUI unavailability verified; real widgets, Enter, dismissal, and rendered capture require a visible test-enabled build");
+			unavailable = true;
 			return;
 		}
 		json before = breakpoints();
@@ -1241,6 +1269,17 @@ void CTestMCPGuiControl::RunEndpointTest()
 			if (reply.value("status", 0) != HTTP_OK) failure += " Fixture cleanup failed: " + reply.dump();
 		}
 		catch (const std::exception &e) { failure += " Fixture cleanup failed: " + std::string(e.what()); }
+	}
+}
+
+// Completion advances CTestSuite synchronously.  Keep later tests on the
+// render thread, including when this test fails or skips real widgets.
+void CTestMCPGuiControl::ReportResult()
+{
+	if (unavailable)
+	{
+		TestSkipped("GUI unavailability verified; real widgets, Enter, dismissal, and rendered capture require a visible test-enabled build");
+		return;
 	}
 	TestCompleted(failure.empty(), failure.empty()
 		? "GUI endpoint: real address input and Enter create, popup dismissal unchanged, and panel/editor PNG captures"
