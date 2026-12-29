@@ -5151,26 +5151,16 @@ void CMainMenuBar::UpdateSidSettings()
 
 void CMainMenuBar::ToggleAutoLoadFromInsertedDisk()
 {
-	if (c64SettingsAutoJmpFromInsertedDiskFirstPrg)
-	{
-		viewC64->ShowMessageInfo("Auto load from disk is OFF");
-	}
-	else
-	{
-		viewC64->ShowMessageInfo("Auto load from disk is ON");
-	}
+	c64SettingsAutoJmpFromInsertedDiskFirstPrg = !c64SettingsAutoJmpFromInsertedDiskFirstPrg;
+	C64DebuggerStoreSettings();
+	viewC64->ShowMessageInfo("Auto load from disk is %s", c64SettingsAutoJmpFromInsertedDiskFirstPrg ? "ON" : "OFF");
 }
 
 void CMainMenuBar::ToggleAutoJmpAlwaysToLoadedPRGAddress()
 {
-	if (c64SettingsAutoJmpAlwaysToLoadedPRGAddress)
-	{
-		viewC64->ShowMessageInfo("Auto JMP to loaded address is OFF");
-	}
-	else
-	{
-		viewC64->ShowMessageInfo("Auto JMP to loaded address is ON");
-	}
+	c64SettingsAutoJmpAlwaysToLoadedPRGAddress = !c64SettingsAutoJmpAlwaysToLoadedPRGAddress;
+	C64DebuggerStoreSettings();
+	viewC64->ShowMessageInfo("Auto JMP to loaded address is %s", c64SettingsAutoJmpAlwaysToLoadedPRGAddress ? "ON" : "OFF");
 }
 
 void CMainMenuBar::ToggleAutoJmpDoReset()
