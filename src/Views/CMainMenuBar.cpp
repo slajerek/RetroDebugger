@@ -4369,7 +4369,16 @@ bool CMainMenuBar::ProcessKeyboardShortcut(u32 zone, u8 actionType, CSlrKeyboard
 	}
 	if (shortcut == kbsDetachCartridge)
 	{
-		DetachCartridge(true);
+		// Only the File command and shortcut target NES, not the C64 jukebox action.
+		bool nesQueued = viewC64->debugInterfaceNes && viewC64->debugInterfaceNes->QueueDetachCartridge();
+		if (nesQueued)
+		{
+			delete c64SettingsPathToNES;
+			c64SettingsPathToNES = NULL;
+		}
+		DetachCartridge(!nesQueued);
+		if (nesQueued)
+			viewC64->ShowMessageInfo("NES cartridge detach queued for next frame");
 		return true;
 	}
 	if (shortcut == kbsDetachDiskImage)
