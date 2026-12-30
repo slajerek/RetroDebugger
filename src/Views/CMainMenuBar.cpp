@@ -4605,6 +4605,11 @@ bool CMainMenuBar::ProcessKeyboardShortcut(u32 zone, u8 actionType, CSlrKeyboard
 			viewC64->ShowMessageInfo("Datasette REWIND");
 			return true;
 		}
+		else if (shortcut == kbsTapeRecord)
+		{
+			viewC64->debugInterfaceC64->DatasetteRecord();
+			return true;
+		}
 		
 		// TODO: move me
 //		if (shortcut == kbsVicEditorExportFile)
