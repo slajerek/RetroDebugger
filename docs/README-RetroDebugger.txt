@@ -749,6 +749,9 @@ Ctrl+Alt+Shift+F
 	Datasette Fast forward
 Ctrl+Alt+Shift+R
 	Datasette Rewind
+Ctrl+Alt+Shift+Y
+	Datasette Record.  Use a writable TAP image.  Recording can overwrite
+	existing tape data.
 Ctrl+M
 	Switch the main C64 and 1541 maps and dumps between RAM and what the CPU
 	sees, including I/O and ROM
@@ -2322,8 +2325,7 @@ of the respective data. You can see attribute bytes in Nametables Memory.
 When loading a snapshot, the machine can stay paused even if you cancelled
 the file dialogue box. Press F11 to continue.
 
-The old -layout option does not select a workspace. Also the datasette
-Record shortcut (Ctrl+Alt+Shift+Y) does not start recording.
+The old -layout option does not select a workspace.
 
 
 * Thanks for testing and ideas
