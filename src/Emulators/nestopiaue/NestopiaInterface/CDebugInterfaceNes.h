@@ -89,6 +89,7 @@ public:
 	virtual bool LoadExecutable(char *fullFilePath);
 	virtual bool MountDisk(char *fullFilePath, int diskNo, bool readOnly);
 	virtual bool InsertCartridge(char *fullFilePath);
+	bool QueueDetachCartridge();
 	virtual bool AttachTape(char *fullFilePath, bool readOnly);
 	
 	virtual void DetachEverything();

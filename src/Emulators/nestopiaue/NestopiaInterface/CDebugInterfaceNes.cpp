@@ -522,6 +522,32 @@ void CDebugInterfaceNes::ResetClockCounters()
 	machine.cpu.nesdMainCpuPreviousInstructionCycle = 0;
 }
 
+class CDetachNesCartridgeTask : public CDebugInterfaceTask
+{
+public:
+	void ExecuteTask() override
+	{
+		if (Nes::Api::Machine(nesEmulator).Is(Nes::Api::Machine::CARTRIDGE))
+		{
+			nesd_unload_cartridge();
+			debugInterfaceNes->ClearHistory();
+		}
+	}
+};
+
+bool CDebugInterfaceNes::QueueDetachCartridge()
+{
+	// InsertCartridge and DoFrame use this same lock.  A pending insert
+	// may already own the saved path, which is shared by NES and FDS.
+	LockMutex();
+	bool queued = isRunning && vsyncTasks.empty()
+		&& Nes::Api::Machine(nesEmulator).Is(Nes::Api::Machine::CARTRIDGE);
+	if (queued)
+		AddVSyncTask(new CDetachNesCartridgeTask());
+	UnlockMutex();
+	return queued;
+}
+
 void CDebugInterfaceNes::DetachEverything()
 {
 	this->LockMutex();
