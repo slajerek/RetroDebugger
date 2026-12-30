@@ -285,6 +285,65 @@ static bool TestMemoryReadProtocol()
 	return true;
 }
 
+// Range calls must never fall back to a single address on an older desktop.
+static bool TestMemoryBreakpointProtocol()
+{
+	json envelope = {{"status", HTTP_OK}, {"result", {{"breakpointId", 7}}}};
+	CCannedDebuggerServer backend(envelope);
+	CMCPServer server;
+	PrepareToolTestServer(server, backend);
+	for (const char *platform : {"c64", "atari800", "nes"})
+	{
+		auto Check = [&](const char *action, const char *route, json args, const json &expected, const json &payload)
+		{
+			args["platform"] = platform;
+			std::string tool = std::string("retro_memory_breakpoint_") + action;
+			std::string endpoint = std::string(platform) + "/cpu/memory/breakpoint/" + route;
+			int before = backend.callCount;
+			json response = CallTool(server, 34, tool.c_str(), args);
+			if (backend.callCount != before + 1 || backend.lastEndpointName != endpoint || backend.lastParams != expected)
+				return false;
+			if (payload.is_null())
+				return ToolErrorText(response).find("Unknown endpoint") != std::string::npos;
+			return ToolErrorText(response).empty()
+				&& json::parse(response["result"]["content"][0]["text"].get<std::string>()) == payload;
+		};
+
+		json single = {{"address", 0}};
+		json range = {{"address", 0}, {"endAddress", 65535}};
+		json add = {{"addr", 0}, {"access", "write"}, {"comparison", ">="}, {"value", 0}};
+		json remove = {{"addr", 0}, {"addrEnd", 65535}};
+		json removed = {{"status", "memory_breakpoint_removed"}, {"address", 0}};
+		backend.envelope = envelope;
+		if (!Check("add", "add", single, add, envelope)
+			|| !Check("remove", "remove", single, {{"addr", 0}}, removed))
+			return false;
+		add["addrEnd"] = 65535;
+		removed["endAddress"] = 65535;
+		if (!Check("add", "addRange", range, add, envelope)
+			|| !Check("remove", "removeRange", range, remove, removed))
+			return false;
+		json custom = {{"access", "read"}, {"comparison", "=="}, {"value", 42}};
+		json read = range;
+		read.update(custom);
+		json readParams = remove;
+		readParams.update(custom);
+		if (!Check("add", "addRange", read, readParams, envelope)
+			|| !Check("add", "add", {{"address", 0}, {"access", "read"}, {"comparison", "=="}, {"value", 42}},
+				{{"addr", 0}, {"access", "read"}, {"comparison", "=="}, {"value", 42}}, envelope))
+			return false;
+		backend.envelope = {{"status", HTTP_OK}, {"result", {{"breakpoints", json::array({range})}}}};
+		if (!Check("list", "list", json::object(), json(), backend.envelope))
+			return false;
+		backend.envelope = {{"status", HTTP_NOT_FOUND}, {"result", {{"error", "Unknown endpoint"}}}};
+		if (!Check("add", "addRange", range, add, nullptr)
+			|| !Check("add", "addRange", read, readParams, nullptr)
+			|| !Check("remove", "removeRange", range, remove, nullptr))
+			return false;
+	}
+	return true;
+}
+
 void CTestMCPProtocol::Run(ITestCallback *cb)
 {
 	this->callback = cb;
@@ -1257,7 +1316,12 @@ void CTestMCPProtocol::Run(ITestCallback *cb)
 		}
 	}
 
-	// --- Test 34: memory read selection, compatibility, and refused dispatch ---
+	// --- Test 34: memory read/breakpoint selection, compatibility, and refused dispatch ---
+	if (!TestMemoryBreakpointProtocol())
+	{
+		TestCompleted(false, "Test 34 FAIL: memory breakpoint routing, envelope, or refusal mismatch");
+		return;
+	}
 	if (!TestMemoryReadProtocol())
 	{
 		TestCompleted(false, "Test 34 FAIL: memory read routing/envelope/range or refusal mismatch");

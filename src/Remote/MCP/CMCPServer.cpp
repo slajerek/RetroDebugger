@@ -687,10 +687,10 @@ void CMCPServer::RegisterPrompt(const MCPPromptDescriptor &prompt)
 // error 21. Throwing here turns the endpoint failure into an MCP isError
 // response instead.
 //
-// Takes ownership of the buffer and returns the envelope's "result" object.
+// Takes ownership of the buffer. Some tools expose the whole success envelope.
 // Only for endpoints without binary output: a binary payload follows the JSON
 // after a 0 byte and would not parse.
-static json ConsumeEndpointResult(vector<char> *result, const char *toolName)
+static json ConsumeEndpointEnvelope(vector<char> *result, const char *toolName)
 {
 	string action = toolName;
 
@@ -735,7 +735,12 @@ static json ConsumeEndpointResult(vector<char> *result, const char *toolName)
 		throw runtime_error(action + " failed: " + message);
 	}
 
-	return parsed.value("result", json::object());
+	return parsed;
+}
+
+static json ConsumeEndpointResult(vector<char> *result, const char *toolName)
+{
+	return ConsumeEndpointEnvelope(result, toolName).value("result", json::object());
 }
 
 // Register all debugger endpoints as MCP tools
@@ -1442,7 +1447,8 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_memory_breakpoint_add";
-		tool.description = "Add a memory access breakpoint (write or read) at an address. "
+		tool.description = "Break on a CPU read or write at one address or anywhere through endAddress (inclusive). "
+			"Ranges require a free start address and are supported on c64, atari800, and nes. "
 			"Pauses emulation when the condition is met. "
 			"access: \"write\" (default) or \"read\". "
 			"comparison: \"==\", \"!=\", \"<\", \"<=\", \">\", \">=\" (default \">=\"). "
@@ -1451,28 +1457,26 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 			{"type", "object"},
 			{"properties", {
 				{"platform",   {{"type", "string"}}},
-				{"address",    {{"type", "integer"}, {"description", "Memory address to watch"}}},
+				{"address",    {{"type", "integer"}, {"minimum", 0}, {"maximum", 65535}, {"description", "First CPU address to watch"}}},
+				{"endAddress", {{"type", "integer"}, {"minimum", 1}, {"maximum", 65535}, {"description", "Optional inclusive last address, greater than address"}}},
 				{"access",     {{"type", "string"},  {"description", "\"write\" (default) or \"read\""}}},
 				{"comparison", {{"type", "string"},  {"description", "\"==\", \"!=\", \"<\", \"<=\", \">\", \">=\" — default \">=\""}}},
-				{"value",      {{"type", "integer"}, {"description", "Comparison value 0-255, default 0"}}}
+				{"value",      {{"type", "integer"}, {"minimum", 0}, {"maximum", 255}, {"description", "Comparison byte, default 0"}}}
 			}},
 			{"required", json::array({"platform", "address"})}
 		};
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			string fn = platform + "/cpu/memory/breakpoint/add";
+			bool range = params.contains("endAddress");
+			string fn = platform + (range ? "/cpu/memory/breakpoint/addRange" : "/cpu/memory/breakpoint/add");
 			json ep;
-			ep["addr"]       = params.at("address");
-			ep["access"]     = params.value("access", "write");
+			ep["addr"] = params.at("address");
+			if (range) ep["addrEnd"] = params.at("endAddress");
+			ep["access"] = params.value("access", "write");
 			ep["comparison"] = params.value("comparison", ">=");
-			ep["value"]      = params.value("value", 0);
-			vector<char> *result = server->RunEndpointFunction(fn, "", ep, nullptr, 0);
-			if (!result || result->empty()) { delete result; throw runtime_error("memory breakpoint add failed"); }
-			string raw(result->data(), result->size());
-			delete result;
-			json resp = json::parse(raw);
-			return resp;
+			ep["value"] = params.value("value", json(0));
+			return ConsumeEndpointEnvelope(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_memory_breakpoint_add");
 		};
 		RegisterTool(tool);
 	}
@@ -1481,23 +1485,27 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_memory_breakpoint_remove";
-		tool.description = "Remove a memory access breakpoint at an address";
+		tool.description = "Remove one memory breakpoint. For a range, supply both original inclusive bounds.";
 		tool.inputSchema = {
 			{"type", "object"},
 			{"properties", {
-				{"platform", {{"type", "string"}}},
-				{"address",  {{"type", "integer"}}}
+				{"platform",   {{"type", "string"}}},
+				{"address",    {{"type", "integer"}, {"minimum", 0}, {"maximum", 65535}}},
+				{"endAddress", {{"type", "integer"}, {"minimum", 1}, {"maximum", 65535}, {"description", "Exact inclusive end of the range"}}}
 			}},
 			{"required", json::array({"platform", "address"})}
 		};
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			string fn = platform + "/cpu/memory/breakpoint/remove";
-			json ep;
-			ep["addr"] = params.at("address");
+			bool range = params.contains("endAddress");
+			string fn = platform + (range ? "/cpu/memory/breakpoint/removeRange" : "/cpu/memory/breakpoint/remove");
+			json ep = {{"addr", params.at("address")}};
+			if (range) ep["addrEnd"] = params.at("endAddress");
 			ConsumeEndpointResult(server->RunEndpointFunction(fn, "", ep, nullptr, 0), "retro_memory_breakpoint_remove");
-			return {{"status", "memory_breakpoint_removed"}, {"address", params.at("address")}};
+			json removed = {{"status", "memory_breakpoint_removed"}, {"address", params.at("address")}};
+			if (range) removed["endAddress"] = params.at("endAddress");
+			return removed;
 		};
 		RegisterTool(tool);
 	}
@@ -1506,7 +1514,7 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 	{
 		MCPToolDescriptor tool;
 		tool.name = "retro_memory_breakpoint_list";
-		tool.description = "List all memory access (write/read) breakpoints for a platform";
+		tool.description = "List memory breakpoints in the current segment. For a range, endAddress is the last byte watched.";
 		tool.inputSchema = {
 			{"type", "object"},
 			{"properties", {{"platform", {{"type", "string"}}}}},
@@ -1515,11 +1523,8 @@ void CMCPServer::RegisterDebuggerTools(CDebuggerServer *server)
 		tool.handler = [server](const json &params) -> json
 		{
 			string platform = params.value("platform", "c64");
-			vector<char> *result = server->RunEndpointFunction(platform + "/cpu/memory/breakpoint/list", "", json(), nullptr, 0);
-			if (!result || result->empty()) { delete result; throw runtime_error("memory breakpoint list failed"); }
-			string raw(result->data(), result->size());
-			delete result;
-			return json::parse(raw);
+			return ConsumeEndpointEnvelope(server->RunEndpointFunction(platform + "/cpu/memory/breakpoint/list", "", json(), nullptr, 0),
+				"retro_memory_breakpoint_list");
 		};
 		RegisterTool(tool);
 	}

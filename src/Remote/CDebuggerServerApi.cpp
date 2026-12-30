@@ -77,6 +77,30 @@ static json MemoryAccessToJson(const DebugMemoryCellAccess &access)
 	return result;
 }
 
+// The original single-address endpoints also accept decimal and hex strings.
+// Range endpoints take two integer CPU addresses; check before narrowing.
+static bool ParseMemoryBreakpointBounds(const json &params, bool range, int &address, int &endAddress)
+{
+	if (!params.contains("addr") || params.contains("addrEnd") != range)
+		return false;
+	const json &first = params.at("addr");
+	if (!first.is_number_integer() && (range || !first.is_string()))
+		return false;
+	u64 start = FUN_JsonValueDecOrHexStrWithPrefixToU64(first);
+	if (start > 0xFFFF)
+		return false;
+	address = (int)start;
+	endAddress = -1;
+	if (range)
+	{
+		const json &last = params.at("addrEnd");
+		if (!last.is_number_integer() || last.get<u64>() > 0xFFFF || last.get<u64>() <= start)
+			return false;
+		endAddress = last.get<int>();
+	}
+	return true;
+}
+
 void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 {
 	LOGD("CDebuggerServerApi::RegisterEndpoints: /%s", debugInterface->GetPlatformNameEndpointString());
@@ -628,68 +652,84 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 		return server->PrepareResult(HTTP_NOT_ACCEPTABLE, token, j, NULL, 0);
 	});
 
-	sprintf(buf, "%s/cpu/memory/breakpoint/add", plat);
-	RegisterEndpoint(server, buf, plat, "breakpoints", "Add memory data breakpoint",
-	[this, server](const string token, json params, unsigned char* binaryData, int binaryDataSize) -> vector<char>*
+	// A separate route prevents an older desktop from silently ignoring addrEnd
+	// and adding or deleting a single breakpoint when called through --mcp-live.
+	for (bool range : {false, true})
 	{
-		u64 addr = FUN_JsonValueDecOrHexStrWithPrefixToU64(params.at("addr"));
-		u64 value = FUN_JsonValueDecOrHexStrWithPrefixToU64(params.at("value"));
+		// C64 Ultimate records bus traffic but does not run the CPU breakpoint evaluator.
+		if (range && debugInterface->GetEmulatorType() == EMULATOR_TYPE_C64U)
+			continue;
 
-		json j;
-
-		u32 memoryAccess = MEMORY_BREAKPOINT_ACCESS_WRITE;
-		if (params.contains("access"))
+		sprintf(buf, "%s/cpu/memory/breakpoint/add%s", plat, range ? "Range" : "");
+		RegisterEndpoint(server, buf, plat, "breakpoints", range ? "Add inclusive memory breakpoint range" : "Add memory data breakpoint",
+		[this, server, range](const string token, json params, unsigned char *, int) -> vector<char>*
 		{
-			if (params.at("access") == "read")
+			int addr, addrEnd;
+			if (!ParseMemoryBreakpointBounds(params, range, addr, addrEnd))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Expected 16-bit addresses with endAddress greater than address"}}, NULL, 0);
+
+			if (!params.contains("value") || (!params["value"].is_number_integer() && (range || !params["value"].is_string())))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Expected a byte value"}}, NULL, 0);
+			u64 value = FUN_JsonValueDecOrHexStrWithPrefixToU64(params.at("value"));
+			if (value > 255)
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Value must be between 0 and 255"}}, NULL, 0);
+
+			u32 access = MEMORY_BREAKPOINT_ACCESS_WRITE;
+			if (params.contains("access") && params["access"] != "write")
 			{
-				memoryAccess = MEMORY_BREAKPOINT_ACCESS_READ;
+				if (params["access"] != "read")
+					return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Expected read or write"}}, NULL, 0);
+				access = MEMORY_BREAKPOINT_ACCESS_READ;
 			}
-			else if (params.at("access") == "write")
-			{
-				memoryAccess = MEMORY_BREAKPOINT_ACCESS_WRITE;
-			}
-			else return server->PrepareResult(HTTP_BAD_REQUEST, token, j, NULL, 0);
-		}
+			if (params.contains("comparison") && !params["comparison"].is_string())
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Expected a comparison operator"}}, NULL, 0);
+			string op = params.value("comparison", "==");
+			DataBreakpointComparison comparison = CDebugBreakpointsData::StrToDataBreakpointComparison(op.c_str());
+			if (comparison == MEMORY_BREAKPOINT_ARRAY_SIZE)
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Invalid memory breakpoint comparison"}}, NULL, 0);
 
-		DataBreakpointComparison comparison = DataBreakpointComparison::MEMORY_BREAKPOINT_EQUAL;
-		if (params.contains("comparison"))
-		{
-			string comparisonStr = params.at("comparison");
-			comparison = CDebugBreakpointsData::StrToDataBreakpointComparison(comparisonStr.c_str());
-		}
+			// The map is keyed by start. Check and insert under the same lock,
+			// preserving the original single-address replacement behavior.
+			CDebugInterfaceMutexGuard lock(debugInterface);
+			CDebugSymbolsSegment *segment = debugInterface->symbols ? debugInterface->symbols->currentSegment : NULL;
+			if (!segment || !segment->breakpointsData)
+				return server->PrepareResult(HTTP_SERVICE_UNAVAILABLE, token, {{"error", "No active breakpoint segment"}}, NULL, 0);
+			auto *existing = static_cast<CDebugBreakpointData *>(segment->breakpointsData->GetBreakpoint(addr));
+			if (existing && (range || existing->IsRange()))
+				return server->PrepareResult(HTTP_CONFLICT, token, {{"error", "Breakpoint start address already in use"}}, NULL, 0);
 
-		u64 breakpointId = debuggerApi->AddBreakpointMemory((int)addr, memoryAccess, comparison, (int)value);
-		if (breakpointId != UNKNOWN_BREAKPOINT_ID)
-		{
-			j["breakpointId"] = breakpointId;
-			char *strSegment = debugInterface->symbols->currentSegment->name->GetStdASCII();
-			j["segment"] = strSegment;
-			delete [] strSegment;
+			CDebugBreakpointData *bp = segment->AddBreakpointMemory(addr, access, comparison, (int)value);
+			bp->addrEnd = addrEnd;
+			json j = {{"breakpointId", bp->breakpointId}};
+			char *name = segment->name->GetStdASCII();
+			j["segment"] = name;
+			delete [] name;
 			return server->PrepareResult(HTTP_OK, token, j, NULL, 0);
-		}
+		});
 
-		return server->PrepareResult(HTTP_NOT_ACCEPTABLE, token, j, NULL, 0);
-	});
-
-	sprintf(buf, "%s/cpu/memory/breakpoint/remove", plat);
-	RegisterEndpoint(server, buf, plat, "breakpoints", "Remove memory data breakpoint",
-	[this, server](const string token, json params, unsigned char* binaryData, int binaryDataSize) -> vector<char>*
-	{
-		u64 addr = FUN_JsonValueDecOrHexStrWithPrefixToU64(params.at("addr"));
-		json j;
-
-		u64 breakpointId = debuggerApi->RemoveBreakpointMemory((int)addr);
-		if (breakpointId != UNKNOWN_BREAKPOINT_ID)
+		sprintf(buf, "%s/cpu/memory/breakpoint/remove%s", plat, range ? "Range" : "");
+		RegisterEndpoint(server, buf, plat, "breakpoints", range ? "Remove exact memory breakpoint range" : "Remove memory data breakpoint",
+		[this, server, range](const string token, json params, unsigned char *, int) -> vector<char>*
 		{
-			j["breakpointId"] = breakpointId;
-			char *strSegment = debugInterface->symbols->currentSegment->name->GetStdASCII();
-			j["segment"] = strSegment;
-			delete [] strSegment;
-			return server->PrepareResult(HTTP_OK, token, j, NULL, 0);
-		}
+			int addr, addrEnd;
+			if (!ParseMemoryBreakpointBounds(params, range, addr, addrEnd))
+				return server->PrepareResult(HTTP_BAD_REQUEST, token, {{"error", "Expected 16-bit addresses with endAddress greater than address"}}, NULL, 0);
 
-		return server->PrepareResult(HTTP_NOT_ACCEPTABLE, token, j, NULL, 0);
-	});
+			CDebugInterfaceMutexGuard lock(debugInterface);
+			CDebugSymbolsSegment *segment = debugInterface->symbols ? debugInterface->symbols->currentSegment : NULL;
+			if (!segment || !segment->breakpointsData)
+				return server->PrepareResult(HTTP_SERVICE_UNAVAILABLE, token, {{"error", "No active breakpoint segment"}}, NULL, 0);
+			auto *bp = static_cast<CDebugBreakpointData *>(segment->breakpointsData->GetBreakpoint(addr));
+			if (!bp || bp->IsRange() != range || (range && bp->addrEnd != addrEnd))
+				return server->PrepareResult(HTTP_NOT_ACCEPTABLE, token, {{"error", "No memory breakpoint with those exact bounds"}}, NULL, 0);
+
+			json j = {{"breakpointId", segment->breakpointsData->DeleteBreakpoint(addr)}};
+			char *name = segment->name->GetStdASCII();
+			j["segment"] = name;
+			delete [] name;
+			return server->PrepareResult(HTTP_OK, token, j, NULL, 0);
+		});
+	}
 	
 	// set/get segment
 	sprintf(buf, "%s/segment/read", plat);
@@ -784,6 +824,9 @@ void CDebuggerServerApi::RegisterEndpoints(CDebuggerServer *server)
 						json bp;
 						bp["address"] = pair.first;
 						bp["isActive"] = pair.second->isActive;
+						auto *data = static_cast<CDebugBreakpointData *>(pair.second);
+						if (data->IsRange())
+							bp["endAddress"] = data->addrEnd;
 						bpList.push_back(bp);
 					}
 				}

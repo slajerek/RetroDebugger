@@ -62,9 +62,9 @@ Use this skill when working with the RetroDebugger MCP server to debug 8-bit pro
 - `retro_breakpoint_add` — add CPU execution breakpoint (fires when PC reaches address)
 - `retro_breakpoint_remove` — remove CPU execution breakpoint
 - `retro_breakpoint_list` — list all CPU execution breakpoints
-- `retro_memory_breakpoint_add` — add memory write/read breakpoint; use comparison `>=`, value `0` to break on any write
-- `retro_memory_breakpoint_remove` — remove memory write/read breakpoint
-- `retro_memory_breakpoint_list` — list all memory write/read breakpoints
+- `retro_memory_breakpoint_add` -- stop on a CPU write (default) or read (`access:"read"`) on C64, Atari, or NES.  For one byte, give `platform` and `address`.  For a range, add an inclusive `endAddress` greater than `address`.  For example, `{"platform":"c64","address":1024,"endAddress":2023}` covers all 1,000 bytes of default screen RAM.  The comparison applies to each accessed byte (default `>=` 0).
+- `retro_memory_breakpoint_list` -- check the current segment before adding.  Ranges include `endAddress`.  A range needs a free start address.  Adding a single byte can replace another single byte at the same address, not a range.
+- `retro_memory_breakpoint_remove` -- in the same segment, supply the original `platform` and `address`, plus the exact `endAddress` for a range.  Other breakpoints inside the range are not removed.  With `--mcp-live`, both the bridge and the desktop must support ranges.
 - `retro_watch_add` — add data watch at address
 - `retro_watch_remove` — remove data watch
 - `retro_snapshot_load` — restore emulator state from base64 snapshot

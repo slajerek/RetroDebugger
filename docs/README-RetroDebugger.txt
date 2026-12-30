@@ -3249,12 +3249,21 @@ retro_breakpoint_remove
 retro_breakpoint_list
 	List PC breakpoints.
 retro_memory_breakpoint_add
-	Set a breakpoint on any write to an address. For a read, set
-	access to "read". You can also specify a comparison and a byte value.
-retro_memory_breakpoint_remove
-	Remove the memory breakpoint at an address.
+	Stop on a write to one CPU address or a range (C64, Atari 800, or NES).
+	For example, to catch writes anywhere in the C64's default 40 by 25
+	screen, use one breakpoint for $0400 through $07E7, not 1,000:
+	{"platform":"c64","address":1024,"endAddress":2023}
+	Both ends count.  Use an endAddress greater than address, or omit it
+	for one byte.  A range needs a free start address.  For reads, set
+	access to "read".  To stop only on a particular byte, add, for
+	example, "comparison":"==" and "value":42.
 retro_memory_breakpoint_list
-	List memory breakpoints.
+	List the current segment's memory breakpoints.  A range also shows
+	endAddress.  Two ranges can overlap if they start at different bytes.
+retro_memory_breakpoint_remove
+	Supply the same platform and address, and for a range, the same
+	endAddress.  For the screen example, reuse the exact JSON above.
+	This leaves any separate breakpoints inside the block in place.
 retro_watch_add
 	Watch a memory location. You can give the watch a name.
 retro_watch_remove

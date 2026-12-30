@@ -6,6 +6,8 @@
 #include "CDebugInterface.h"
 #include "CDebugInterfaceC64.h"
 #include "CDebugSymbols.h"
+#include "CDebugSymbolsSegment.h"
+#include "CDebuggerServerApi.h"
 #include "CDebugMemory.h"
 #include "CDebugMemoryCell.h"
 #include "CTimelineNavigation.h"
@@ -139,6 +141,67 @@ struct CAccessQueryPauseGuard
 	}
 	~CAccessQueryPauseGuard() { Restore(); }
 };
+
+// Exercise the native range and the same evaluator used by the CPU hooks.
+// The caller already has this machine paused, if running.
+static bool TestMemoryBreakpointRange(CDebuggerServer *server, CDebugInterface *di)
+{
+	std::string prefix = std::string(di->GetPlatformNameEndpointString()) + "/cpu/memory/breakpoint/";
+	auto Call = [&](const char *action, const json &args)
+	{
+		return CallEndpointWithParams(server, (prefix + action).c_str(), args);
+	};
+	json bounds = {{"addr", 0x0400}, {"addrEnd", 0x07e7}};
+	json add = bounds;
+	add["value"] = 42;
+	add["access"] = "read";
+	add["comparison"] = "==";
+	for (const auto &end : json::array({0x0400, 0x03ff, -1, 65536, 1025.5, "1025", nullptr, true, UINT64_MAX}))
+	{
+		json invalid = add;
+		invalid["addrEnd"] = end;
+		if (Call("addRange", invalid).value("status", 0) != HTTP_BAD_REQUEST)
+			return false;
+	}
+
+	json added = Call("addRange", add);
+	if (added.value("status", 0) != HTTP_OK)
+		return false;
+	json listed = Call("list", json::object());
+	bool found = false;
+	for (const auto &entry : listed["result"]["breakpoints"])
+		if (entry.value("address", -1) == 0x0400 && entry.value("endAddress", -1) == 0x07e7 && entry.value("isActive", false))
+			found = true;
+
+	bool valid = found && Call("addRange", add).value("status", 0) == HTTP_CONFLICT
+		&& Call("remove", {{"addr", 0x0400}}).value("status", 0) == HTTP_NOT_ACCEPTABLE
+		&& Call("removeRange", {{"addr", 0x0400}, {"addrEnd", 0x07e6}}).value("status", 0) == HTTP_NOT_ACCEPTABLE;
+	{
+		CDebugInterfaceMutexGuard guard(di);
+		auto *bps = di->symbols->currentSegment->breakpointsData;
+		auto *bp = bps->GetBreakpoint(0x0400);
+		valid = valid && bp && bp->breakpointId == added["result"]["breakpointId"]
+			&& bps->EvaluateBreakpoint(0x0400, 42, MEMORY_BREAKPOINT_ACCESS_READ) == bp
+			&& bps->EvaluateBreakpoint(0x0567, 42, MEMORY_BREAKPOINT_ACCESS_READ) == bp
+			&& bps->EvaluateBreakpoint(0x07e7, 42, MEMORY_BREAKPOINT_ACCESS_READ) == bp
+			&& bps->EvaluateBreakpoint(0x03ff, 42, MEMORY_BREAKPOINT_ACCESS_READ) != bp
+			&& bps->EvaluateBreakpoint(0x07e8, 42, MEMORY_BREAKPOINT_ACCESS_READ) != bp
+			&& bps->EvaluateBreakpoint(0x0567, 41, MEMORY_BREAKPOINT_ACCESS_READ) != bp
+			&& bps->EvaluateBreakpoint(0x0567, 42, MEMORY_BREAKPOINT_ACCESS_WRITE) != bp;
+	}
+	// Deleting the outer range must leave an overlapping range intact.
+	json inner = {{"addr", 0x0500}, {"addrEnd", 0x05ff}, {"value", 0}, {"comparison", ">="}};
+	json second = Call("addRange", inner);
+	json removed = Call("removeRange", bounds);
+	if (second.value("status", 0) != HTTP_OK)
+		return false;
+	json remaining = Call("removeRange", inner);
+	return valid && remaining.value("status", 0) == HTTP_OK
+		&& remaining["result"]["breakpointId"] == second["result"]["breakpointId"]
+		&& removed.value("status", 0) == HTTP_OK
+		&& removed["result"]["breakpointId"] == added["result"]["breakpointId"]
+		&& Call("removeRange", bounds).value("status", 0) == HTTP_NOT_ACCEPTABLE;
+}
 
 static json ExpectedAccessRecord(const DebugMemoryCellAccess &access)
 {
@@ -678,7 +741,7 @@ void CTestRemoteProtocol::Run(ITestCallback *cb)
 		}
 	}
 
-	// --- Test 9: actual last-access endpoints match records and do not mutate ---
+	// --- Test 9: read-only last-access queries and memory breakpoint ranges ---
 	{
 		// Missing interfaces/maps must not silently reduce enabled-platform coverage.
 		std::vector<std::string> expectedPlatforms;
@@ -757,8 +820,15 @@ void CTestRemoteProtocol::Run(ITestCallback *cb)
 				FinishTest(false, "Test 9 FAIL: missing raw last-access address accepted");
 				return;
 			}
+			if (!TestMemoryBreakpointRange(server, di))
+			{
+				pauseGuard.Restore();
+				std::string detail = "Test 9 FAIL: memory breakpoint range mismatch for " + platform;
+				FinishTest(false, detail.c_str());
+				return;
+			}
 			pauseGuard.Restore();
-			std::string detail = "Last-access endpoint verified for " + platform;
+			std::string detail = "Last-access and memory breakpoint range endpoints verified for " + platform;
 			StepCompleted(9, true, detail.c_str());
 		}
 	}
