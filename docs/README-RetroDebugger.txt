@@ -610,7 +610,8 @@ running emulator without asking. Loading also affects all running emulators.
 To name the file yourself, use Code/Save Snapshot. It takes the first running
 machine in this order: C64, Atari, then NES. With Code/Load Snapshot, the file
 extension selects the machine: *.snap for C64, *.a8s for Atari, or
-*.sav for NES.
+*.sav for NES.  If you cancel Code/Load Snapshot, a running machine
+resumes, and a paused machine stays paused.
 
 
 * Monitor screen
@@ -2319,8 +2320,8 @@ instructions. On NES, CYCLE counts instructions, not CPU cycles.
 NES PPU Patterns, PPU Attributes, and PPU Oam show the NES screen instead
 of the respective data. You can see attribute bytes in Nametables Memory.
 
-When loading a snapshot, the machine can stay paused even if you cancelled
-the file dialogue box. Press F11 to continue.
+With more than one emulator open, cancelling Code/Save Snapshot can
+resume a paused machine or pause a running one.
 
 The old -layout option does not select a workspace. Also the datasette
 Record shortcut (Ctrl+Alt+Shift+Y) does not start recording.
