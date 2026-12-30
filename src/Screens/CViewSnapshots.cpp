@@ -66,6 +66,8 @@ CViewSnapshots::CViewSnapshots(float posX, float posY, float posZ, float sizeX, 
 	tb = viewC64->colorsTheme->colorTextB;
 	
 	snapshotBuffer = NULL;
+	openDialogFunction = 0;
+	debugInterfaceForLoadSnapshot = NULL;
 	
 	const int numFullSnapshots = 6;
 	fullSnapshots = new CByteBuffer *[numFullSnapshots];
@@ -323,17 +325,12 @@ void CViewSnapshots::OpenDialogSaveSnapshot()
 
 void CViewSnapshots::OpenDialogLoadSnapshot()
 {
-	openDialogFunction = VIEWC64SNAPSHOTS_LOAD_SNAPSHOT;
-	
 	std::list<CSlrString *> *selectedSnapshotExtensions = NULL;
 	for (std::vector<CDebugInterface *>::iterator it = viewC64->debugInterfaces.begin(); it != viewC64->debugInterfaces.end(); it++)
 	{
 		CDebugInterface *debugInterface = *it;
 		if (!debugInterface->isRunning)
 			continue;
-		
-		debugRunModeWhileTakingSnapshot = debugInterface->GetDebugMode();
-		debugInterface->SetDebugMode(DEBUGGER_MODE_PAUSED);
 		
 		LOGD("debugInterface->GetEmulatorType()=%d", debugInterface->GetEmulatorType());
 		
@@ -353,15 +350,27 @@ void CViewSnapshots::OpenDialogLoadSnapshot()
 		{
 			continue;
 		}
+
+		debugInterfaceForLoadSnapshot = debugInterface;
+		debugRunModeWhileTakingSnapshot = debugInterface->GetDebugMode();
+		debugInterface->SetDebugMode(DEBUGGER_MODE_PAUSED);
 		break;
 	}
 
 	if (selectedSnapshotExtensions == NULL)
 		return;
 
+	openDialogFunction = VIEWC64SNAPSHOTS_LOAD_SNAPSHOT;
 	CSlrString *windowTitle = new CSlrString("Load snapshot");
 	viewC64->ShowDialogOpenFile(this, selectedSnapshotExtensions, c64SettingsDefaultSnapshotsFolder, windowTitle);
 	delete windowTitle;	
+}
+
+void CViewSnapshots::RestoreLoadSnapshotDebugMode()
+{
+	if (debugInterfaceForLoadSnapshot && debugInterfaceForLoadSnapshot->isRunning)
+		debugInterfaceForLoadSnapshot->SetDebugMode(debugRunModeWhileTakingSnapshot);
+	debugInterfaceForLoadSnapshot = NULL;
 }
 
 void CViewSnapshots::SystemDialogFileOpenSelected(CSlrString *path)
@@ -390,16 +399,7 @@ void CViewSnapshots::SystemDialogFileOpenSelected(CSlrString *path)
 		c64SettingsDefaultSnapshotsFolder = path->GetFilePathWithoutFileNameComponentFromPath();
 		C64DebuggerStoreSettings();
 		
-		// TODO: fixme, this will restore only last iterated debug interface
-		for (std::vector<CDebugInterface *>::iterator it = viewC64->debugInterfaces.begin(); it != viewC64->debugInterfaces.end(); it++)
-		{
-			CDebugInterface *debugInterface = *it;
-			if (!debugInterface->isRunning)
-				continue;
-			
-			debugInterface->SetDebugMode(debugRunModeWhileTakingSnapshot);
-		}
-
+		RestoreLoadSnapshotDebugMode();
 	}
 }
 
@@ -586,6 +586,8 @@ void CViewSnapshots::SaveSnapshot(CSlrString *path, CDebugInterface *debugInterf
 
 void CViewSnapshots::SystemDialogFileOpenCancelled()
 {
+	if (openDialogFunction == VIEWC64SNAPSHOTS_LOAD_SNAPSHOT)
+		RestoreLoadSnapshotDebugMode();
 }
 
 

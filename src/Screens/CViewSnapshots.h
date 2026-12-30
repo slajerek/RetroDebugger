@@ -92,6 +92,7 @@ public:
 	std::list<CSlrString *> snapshotExtensionsNES;
 
 	void OpenDialogLoadSnapshot();
+	void RestoreLoadSnapshotDebugMode();
 	void LoadSnapshot(CSlrString *path, bool showMessage, CDebugInterface *debugInterface);
 	void LoadSnapshot(CByteBuffer *byteBuffer, bool showMessage, CDebugInterface *debugInterface);
 	void OpenDialogSaveSnapshot();
@@ -115,6 +116,7 @@ public:
 	
 	CSnapshotUpdateThread *updateThread;
 
+	CDebugInterface *debugInterfaceForLoadSnapshot;
 	int debugRunModeWhileTakingSnapshot;
 };
 
